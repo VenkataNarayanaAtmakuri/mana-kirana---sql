@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import OrderNotificationControl from './OrderNotificationControl.jsx'
 import { formatMoney, formatQuantity, formatReadyTime, orderChannelLabel } from '../data.js'
 import { useVoiceRecognition } from '../lib/useVoiceRecognition.js'
+import { rankProductSuggestions } from '../lib/productSearch.js'
 
 const FILTERS = [
   { id: 'all', label: 'All orders' },
@@ -237,9 +238,9 @@ function InventoryRow({ product, onSave, onRemove, onUploadImage, onRemoveImage 
 }
 
 const STARTER_GROCERIES = [
-  { name: 'Moong Dal', local: 'పెసరపప్పు', category: 'Grains', unit: 'kg' },
-  { name: 'Chana Dal', local: 'శెనగపప్పు', category: 'Grains', unit: 'kg' },
-  { name: 'Chickpeas', local: 'శనగలు', category: 'Grains', unit: 'kg' },
+  { name: 'Moong Dal', local: 'పెసరపప్పు', aliases: ['Mung Dal', 'Pesara Pappu'], category: 'Grains', unit: 'kg' },
+  { name: 'Chana Dal', local: 'శెనగపప్పు', aliases: ['Bengal Gram Dal', 'Senaga Pappu'], category: 'Grains', unit: 'kg' },
+  { name: 'Chickpeas', local: 'శనగలు', aliases: ['Kabuli Chana', 'Chana'], category: 'Grains', unit: 'kg' },
   { name: 'Wheat Flour (Atta)', local: 'గోధుమ పిండి', aliases: ['Whole wheat atta'], category: 'Grains', unit: 'kg' },
   { name: 'Ragi Flour', local: 'రాగి పిండి', category: 'Grains', unit: 'kg' },
   { name: 'Iodized Salt (1 kg pack)', local: 'ఉప్పు', category: 'Packaged', unit: 'pack' },
@@ -255,6 +256,19 @@ function AddProductForm({ categories, products = [], onAddProduct }) {
   const [stock, setStock] = useState('')
   const [expiresOn, setExpiresOn] = useState('')
   const [error, setError] = useState('')
+  const availableStarters = useMemo(() => STARTER_GROCERIES.filter((item) => !products.some((product) => {
+    const existing = String(product.name || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    const candidates = [item.name, ...(item.aliases || [])].map((value) => value.toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())
+    return candidates.some((candidate) => candidate && existing === candidate)
+  })), [products])
+  const nameSuggestions = useMemo(() => rankProductSuggestions(name, availableStarters, {
+    limit: 3,
+    getFields: (item) => [item.name, item.local, ...(item.aliases || [])],
+  }), [availableStarters, name])
+  const localSuggestions = useMemo(() => rankProductSuggestions(local, availableStarters, {
+    limit: 3,
+    getFields: (item) => [item.local, item.name, ...(item.aliases || [])],
+  }), [availableStarters, local])
 
   useEffect(() => {
     if (!categories.includes(category)) setCategory(categories[0] || '')
@@ -298,15 +312,17 @@ function AddProductForm({ categories, products = [], onAddProduct }) {
       <div className="starter-grocery-panel">
         <strong>Quick-add common groceries</strong>
         <p>Choose a starter, then enter your current local rate and stock before saving.</p>
-        <div className="starter-grocery-list">{STARTER_GROCERIES.filter((item) => !products.some((product) => {
-          const existing = String(product.name || '').toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-          const candidates = [item.name, ...(item.aliases || [])].map((value) => value.toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())
-          return candidates.some((candidate) => candidate && existing === candidate)
-        })).map((item) => <button type="button" key={item.name} onClick={() => chooseStarter(item)}>{item.name} <span lang="te">{item.local}</span></button>)}</div>
+        <div className="starter-grocery-list">{availableStarters.map((item) => <button type="button" key={item.name} onClick={() => chooseStarter(item)}>{item.name} <span lang="te">{item.local}</span></button>)}</div>
       </div>
       <div className="add-product-fields">
-        <label className="catalogue-voice-field"><span>Item name <small>English</small></span><div className="inventory-voice-entry"><input value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Moong dal" required /><VoiceDictationButton language="en-IN" onTranscript={setName} label="Speak English" /></div></label>
-        <label className="catalogue-voice-field"><span>Telugu name <small>optional</small></span><div className="inventory-voice-entry"><input value={local} onChange={(event) => setLocal(event.target.value)} placeholder="స్థానిక పేరు" /><VoiceDictationButton language="te-IN" onTranscript={setLocal} label="తెలుగు" /></div></label>
+        <div className="catalogue-voice-field-group">
+          <label className="catalogue-voice-field"><span>Item name <small>English</small></span><div className="inventory-voice-entry"><input value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Moong dal" required /><VoiceDictationButton language="en-IN" onTranscript={setName} label="Speak English" /></div></label>
+          {nameSuggestions.length > 0 && <div className="catalogue-voice-suggestions"><small>Possible matches · tap to correct</small>{nameSuggestions.map(({ item }) => <button key={item.name} type="button" onClick={() => chooseStarter(item)}>{item.name} <span lang="te">{item.local}</span></button>)}</div>}
+        </div>
+        <div className="catalogue-voice-field-group">
+          <label className="catalogue-voice-field"><span>Telugu name <small>optional</small></span><div className="inventory-voice-entry"><input value={local} onChange={(event) => setLocal(event.target.value)} placeholder="స్థానిక పేరు" /><VoiceDictationButton language="te-IN" onTranscript={setLocal} label="తెలుగు" /></div></label>
+          {localSuggestions.length > 0 && <div className="catalogue-voice-suggestions"><small>Possible matches · tap to correct</small>{localSuggestions.map(({ item }) => <button key={item.name} type="button" onClick={() => chooseStarter(item)}>{item.name} <span lang="te">{item.local}</span></button>)}</div>}
+        </div>
         <label><span>Category</span><select value={category} onChange={(event) => setCategory(event.target.value)} required><option value="" disabled>Choose a category</option>{categories.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
         <label><span>Sold as</span><select value={unit} onChange={(event) => setUnit(event.target.value)}><option value="kg">Loose · kg</option><option value="pack">Pack</option><option value="dozen">Dozen</option><option value="500 g">500 g pack</option><option value="500 ml">500 ml pack</option><option value="200 g">200 g pack</option><option value="100 g">100 g pack</option></select></label>
         <label><span>Rate · ₹ / {unit}</span><input type="number" min="1" step="1" inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} placeholder="0" required /></label>
