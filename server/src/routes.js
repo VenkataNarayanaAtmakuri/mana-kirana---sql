@@ -2,9 +2,24 @@ import express, { Router } from 'express'
 import argon2 from 'argon2'
 import { pool } from './db.js'
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import { waitUntil } from '@vercel/functions'
 import { getPushPublicKey, isValidPushSubscription, removePushSubscription, savePushSubscription, sendPushNotification, sendPushToShopkeepers } from './push.js'
 
 const router = Router()
+function schedulePushNotification(task) {
+  const pending = Promise.resolve().then(task).catch((error) => {
+    console.warn('Could not schedule a background order notification.', { code: String(error?.code || 'unknown') })
+  })
+  if (process.env.VERCEL) {
+    try {
+      waitUntil(pending)
+      return
+    } catch (error) {
+      console.warn('Vercel could not keep the order notification running after the response.', { code: String(error?.code || 'unknown') })
+    }
+  }
+  void pending
+}
 class ApiError extends Error {
   constructor(status, message) {
     super(message)
@@ -838,12 +853,12 @@ router.post('/orders', requireAuth, orderIpLimiter, orderCustomerLimiter, async 
     }
     await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [req.session.user.id, order.rows[0].id, `Order MK-${String(order.rows[0].order_number).padStart(6,'0')} received.`])
     await client.query('COMMIT')
-    await sendPushToShopkeepers({
+    schedulePushNotification(() => sendPushToShopkeepers({
       title: 'New customer order',
       body: 'MK-' + String(order.rows[0].order_number).padStart(6, '0') + ' is waiting in your shopkeeper dashboard.',
       url: '/shopkeeper',
       tag: 'new-order-' + order.rows[0].id,
-    })
+    }))
     res.status(201).json(order.rows[0])
   } catch (error) {
     await client.query('ROLLBACK')
@@ -865,12 +880,12 @@ router.post('/orders/:id/collect', requireAuth, requireShopkeeper, pickupPinLimi
     await client.query("UPDATE orders SET status='collected',updated_at=now() WHERE id=$1", [order.id])
     await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [order.customer_id, order.id, 'Your order has been collected. Thank you!'])
     await client.query('COMMIT')
-    await sendPushNotification([order.customer_id], {
+    schedulePushNotification(() => sendPushNotification([order.customer_id], {
       title: 'Order collected',
       body: 'Your groceries have been collected. Thank you!',
       url: '/orders',
       tag: 'order-' + order.id + '-collected',
-    })
+    }))
     res.json({ id: order.id, status: 'collected' })
   } catch (error) {
     await client.query('ROLLBACK')
@@ -920,12 +935,12 @@ router.patch('/orders/:id/status', requireAuth, requireShopkeeper, async (req, r
     const notificationBody = next === 'ready'
       ? 'Your order is ready. Open Mana Kirana to view your pickup PIN.'
       : body
-    await sendPushNotification([order.customer_id], {
+    schedulePushNotification(() => sendPushNotification([order.customer_id], {
       title: next === 'ready' ? 'Ready for pickup' : 'Order update',
       body: notificationBody,
       url: '/orders',
       tag: 'order-' + order.id + '-' + next,
-    })
+    }))
     res.json({ id: order.id, status: next })
   } catch (error) {
     await client.query('ROLLBACK')
@@ -947,12 +962,12 @@ router.patch('/order-items/:id/price', requireAuth, requireShopkeeper, async (re
     await client.query('UPDATE orders SET subtotal=(SELECT COALESCE(SUM(line_total),0) FROM order_items WHERE order_id=$1),total=(SELECT COALESCE(SUM(line_total),0) FROM order_items WHERE order_id=$1)-discount_amount,updated_at=now() WHERE id=$1', [item.oid])
     await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [item.customer_id,item.oid,`Price confirmed for ${item.item_name}: ₹${rate.toFixed(2)} per ${item.unit}.`])
     await client.query('COMMIT')
-    await sendPushNotification([item.customer_id], {
+    schedulePushNotification(() => sendPushNotification([item.customer_id], {
       title: 'Price confirmed',
       body: 'The shopkeeper confirmed a price for an item in your order.',
       url: '/orders',
       tag: 'order-' + item.oid + '-price-' + item.id,
-    })
+    }))
     res.json({ id: item.id, price: rate, line_total: line })
   } catch (error) {
     await client.query('ROLLBACK')
