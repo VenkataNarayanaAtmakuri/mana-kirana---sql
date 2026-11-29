@@ -52,8 +52,10 @@ For an existing database, apply each migration once, in filename order, before d
 6. `server/sql/migrations/20261110_minimum_order_100.sql` — updates the order total constraint to allow the new ₹100 minimum.
 7. `server/sql/migrations/20261110_security_hardening.sql` — creates shared rate-limit/session tables and tracks which orders already deducted stock. Apply before deploying; it preserves the old app’s stock behavior during rollout.
 8. `server/sql/migrations/20261110_finalize_stock_tracking_default.sql` — sets the stock tracking default for the new API. Apply only after the new API is deployed.
+9. `server/sql/migrations/20261129_web_push_subscriptions.sql` — stores each signed-in account's browser push subscription.
 
 Apply migrations 1–7 before deployment, then apply migration 8 after the new API is live.
+Apply migration 9 before configuring VAPID keys or enabling background order alerts.
 
 For a new database, run the current `server/sql/schema.sql` once instead of applying these migrations. Do not run the fresh-database schema against an existing database.
 
@@ -72,6 +74,10 @@ Edit `server/.env` and set:
 - `SESSION_SECRET`: a random secret of at least 32 characters
 - `NODE_ENV=development`
 - `TRUST_PROXY=false` for local development
+- `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` for background order notifications (keep the private key in Vercel only)
+- `VAPID_SUBJECT=https://manakirana.vercel.app/contact/`
+
+Generate a VAPID key pair with `npx web-push generate-vapid-keys`. Add the public and private values to the Vercel project’s Production and Preview environments, then redeploy. Do not commit either key. Each phone or computer must enable notifications separately. On iPhone, install Mana Kirana to the Home Screen before enabling push.
 
 Generate a session secret in PowerShell, for example:
 

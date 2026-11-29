@@ -46,6 +46,13 @@ export async function fetchLiveAlerts() {
   const data = await request('/api/alerts')
   return Array.isArray(data.alerts) ? data.alerts : []
 }
+export async function fetchPushSettings() { return request('/api/push/public-key') }
+export async function saveLivePushSubscription(subscription) {
+  return request('/api/push/subscriptions', { method: 'POST', body: JSON.stringify({ subscription }) })
+}
+export async function deleteLivePushSubscription(endpoint) {
+  return request('/api/push/subscriptions', { method: 'DELETE', body: JSON.stringify({ endpoint }) })
+}
 export async function fetchDailySales(date) { return request('/api/reports/daily-sales?date=' + encodeURIComponent(date)) }
 export async function fetchRestockSuggestions() { return request('/api/reports/restock') }
 export async function createLiveOffer(details) { return request('/api/offers', { method: 'POST', body: JSON.stringify(details) }) }

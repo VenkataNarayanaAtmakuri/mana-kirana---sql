@@ -101,4 +101,13 @@ CREATE TABLE IF NOT EXISTS customer_messages (
   created_at timestamptz NOT NULL DEFAULT now(), read_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS customer_messages_user_created_idx ON customer_messages(customer_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  profile_id uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  endpoint text NOT NULL CHECK (length(endpoint) <= 2048),
+  subscription jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE(profile_id, endpoint)
+);
 -- Security: all access is through the Express API. Do not expose this DB directly to browsers.
