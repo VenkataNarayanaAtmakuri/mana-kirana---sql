@@ -25,6 +25,7 @@ import {
   fetchRestockSuggestions,
   hideLiveOrder,
   fetchCustomerMessages,
+  fetchLiveAlerts,
   fetchDailySales,
   fetchLiveCatalog,
   fetchLiveOrders,
@@ -33,6 +34,7 @@ import {
   placeLiveOrder,
   setLiveRequestRate,
   subscribeToAccount,
+  subscribeToAlerts,
   subscribeToCatalog,
   updateLiveOrderStatus,
   updateLiveOffer,
@@ -516,6 +518,8 @@ function App() {
     if (!supabaseConfigured || !authUser || !profile?.role) return undefined
     let active = true
     let baseline = null
+    let alertBaselineReady = false
+    const seenAlertIds = new Set()
     const loadAccount = async () => {
       try {
         const isShopkeeper = profile.role === 'shopkeeper'
@@ -547,7 +551,30 @@ function App() {
         if (active) setLiveError('Could not load account updates: ' + error.message)
       }
     }
+    const loadAlerts = async () => {
+      try {
+        const alerts = await fetchLiveAlerts()
+        if (!active) return
+        if (!alertBaselineReady) {
+          alerts.forEach((alert) => seenAlertIds.add(alert.id))
+          alertBaselineReady = true
+          return
+        }
+        const unseen = alerts.filter((alert) => !seenAlertIds.has(alert.id))
+        if (!unseen.length) return
+        unseen.forEach((alert) => seenAlertIds.add(alert.id))
+        const newest = unseen[0]
+        const title = unseen.length === 1 ? newest.title : `${unseen.length} new order updates`
+        const body = unseen.length === 1 ? newest.body : `${newest.body} (+${unseen.length - 1} more)`
+        setNotice(`${title}: ${body}`)
+        showOrderNotification(title, body, newest.url, newest.id)
+        void refreshLiveAccount().catch((error) => setLiveError('An alert arrived, but the order list could not refresh: ' + error.message))
+      } catch (error) {
+        if (active) console.warn('Could not check order alerts.', error)
+      }
+    }
     void loadAccount()
+    void loadAlerts()
     const unsubscribe = subscribeToAccount(loadAccount, (status, error) => {
       if (status === 'SUBSCRIBED') setRealtimeConnected(true)
       else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
@@ -555,8 +582,9 @@ function App() {
         setLiveError('Realtime account updates failed. Check the API server and database connection.' + (error?.message ? ' ' + error.message : ''))
       }
     })
-    return () => { active = false; unsubscribe() }
-  }, [authUser, profile?.role])
+    const unsubscribeAlerts = subscribeToAlerts(loadAlerts)
+    return () => { active = false; unsubscribe(); unsubscribeAlerts() }
+  }, [authUser, profile?.role, refreshLiveAccount])
 
   useEffect(() => {
     if (!notice) return undefined
@@ -564,14 +592,29 @@ function App() {
     return () => window.clearTimeout(timeout)
   }, [notice])
 
-  function showOrderNotification(title, body) {
+  function showOrderNotification(title, body, destination = '/orders', alertId = '') {
     if (!notificationEnabledRef.current || typeof window === 'undefined' || !('Notification' in window) || window.Notification.permission !== 'granted') return
-    try {
-      const notification = new window.Notification(title, { body, tag: 'mana-kirana-order-update' })
-      notification.onclick = () => window.focus()
-    } catch {
-      // Browser notifications are optional; the in-app order history remains available.
+    const safeNotificationBody = body.replace(/4-digit pickup PIN is \d{4}/gi, 'Your pickup PIN is available in your order history.')
+    const options = {
+      body: safeNotificationBody,
+      icon: '/pwa-icon-192.png',
+      badge: '/pwa-icon-192.png',
+      tag: alertId ? 'mana-kirana-order-' + alertId : 'mana-kirana-order-update',
+      data: { url: destination },
     }
+    const showFallback = () => {
+      try {
+        const notification = new window.Notification(title, options)
+        notification.onclick = () => { window.focus(); window.location.assign(destination) }
+      } catch {
+        // In-page order updates remain available when system notifications are unsupported.
+      }
+    }
+    if ('serviceWorker' in navigator) {
+      void navigator.serviceWorker.ready
+        .then((registration) => registration.showNotification(title, options))
+        .catch(showFallback)
+    } else showFallback()
   }
 
   async function toggleOrderNotifications() {
@@ -588,7 +631,9 @@ function App() {
       return
     }
     let permission = window.Notification.permission
-    if (permission === 'default') permission = await window.Notification.requestPermission()
+    if (permission === 'default') {
+      try { permission = await window.Notification.requestPermission() } catch { permission = 'denied' }
+    }
     setNotificationPermission(permission)
     if (permission !== 'granted') {
       setNotice(permission === 'denied' ? 'Allow notifications for this site in your browser settings to enable alerts.' : 'Notification permission was not granted.')
@@ -597,7 +642,20 @@ function App() {
     try { localStorage.setItem(key, 'enabled') } catch { /* The setting applies for this open session. */ }
     notificationEnabledRef.current = true
     setNotificationsEnabled(true)
-    setNotice('Browser order alerts enabled while Mana Kirana is open.')
+    if ('serviceWorker' in navigator) {
+      try {
+        const registration = await navigator.serviceWorker.ready
+        await registration.showNotification('Mana Kirana alerts are on', {
+          body: 'This device is ready to show new order updates.',
+          icon: '/pwa-icon-192.png',
+          badge: '/pwa-icon-192.png',
+          tag: 'mana-kirana-alerts-enabled',
+        })
+      } catch {
+        // Keep alerts enabled if this browser cannot show the confirmation notification.
+      }
+    }
+    setNotice('Order alerts are on for this device. New updates are checked every few seconds while Mana Kirana is open.')
   }
 
   const catalogCategories = useMemo(() => [...new Set(products.map((product) => product.category))], [products])
