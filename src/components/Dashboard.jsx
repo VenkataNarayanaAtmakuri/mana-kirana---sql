@@ -634,7 +634,7 @@ function CategoryManager({ categories, onAddCategory, onRemoveCategory }) {
   )
 }
 
-export default function Dashboard({ orders, products, categories, onAddCategory, onRemoveCategory, onUpdateOrder, onSetRequestedItemRate, onDeleteOrder, deletingOrderId = '', onResetSamples, onSaveProduct, onAddProduct, onRemoveProduct, liveMode = false, realtimeConnected = false, shopkeeperName = 'Ramesh', notificationEnabled = false, notificationPermission = 'unsupported', onToggleNotifications, onLoadDailySales, onLoadRestock, offers = [], storeStatus = null, onCreateOffer, onToggleOffer, onDeleteOffer, onSaveStoreSettings, onSaveStoreContact, onUploadProductImage, onRemoveProductImage, onExportReport }) {
+export default function Dashboard({ orders, products, categories, onAddCategory, onRemoveCategory, onUpdateOrder, onSetRequestedItemRate, onDeleteOrder, deletingOrderId = '', onResetSamples, onSaveProduct, onAddProduct, onRemoveProduct, liveMode = false, realtimeConnected = false, shopkeeperName = 'Ramesh', notificationEnabled = false, notificationPermission = 'unsupported', pushConfigured = false, onToggleNotifications, onLoadDailySales, onLoadRestock, offers = [], storeStatus = null, onCreateOffer, onToggleOffer, onDeleteOffer, onSaveStoreSettings, onSaveStoreContact, onUploadProductImage, onRemoveProductImage, onExportReport }) {
   const [filter, setFilter] = useState('all')
   const [section, setSection] = useState('orders')
   const [inventorySearch, setInventorySearch] = useState('')
@@ -671,7 +671,7 @@ export default function Dashboard({ orders, products, categories, onAddCategory,
       </div>
 
       <div className={`demo-banner ${liveMode ? 'live-banner' : ''}`}><span className="demo-banner-icon">✳</span><div><strong>{liveMode ? 'Live shopkeeper dashboard' : 'Demo dashboard'}</strong><span>{liveMode ? 'Orders, catalogue changes, and status messages are shared across signed-in devices.' : 'These sample orders are here to show the workflow. New customer orders appear in this same queue and stay in this browser.'}</span></div></div>
-      {liveMode && <OrderNotificationControl enabled={notificationEnabled} permission={notificationPermission} onToggle={onToggleNotifications} />}
+      {liveMode && <OrderNotificationControl enabled={notificationEnabled} permission={notificationPermission} pushConfigured={pushConfigured} onToggle={onToggleNotifications} />}
 
       <div className="dashboard-stats" aria-label="Order summary">
         <div className="stat-card stat-pending"><div className="stat-icon"><ClipboardList size={19} /></div><span>Needs action</span><strong>{pending}</strong><small>new orders</small></div>

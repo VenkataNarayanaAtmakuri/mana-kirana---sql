@@ -20,12 +20,14 @@ import {
   createLiveProduct,
   createLiveOffer,
   deleteLiveOffer,
+  deleteLivePushSubscription,
   deleteLiveProductImage,
   downloadLiveReport,
   fetchRestockSuggestions,
   hideLiveOrder,
   fetchCustomerMessages,
   fetchLiveAlerts,
+  fetchPushSettings,
   fetchDailySales,
   fetchLiveCatalog,
   fetchLiveOrders,
@@ -33,6 +35,7 @@ import {
   updateLiveProfile,
   placeLiveOrder,
   setLiveRequestRate,
+  saveLivePushSubscription,
   subscribeToAccount,
   subscribeToAlerts,
   subscribeToCatalog,
@@ -69,6 +72,14 @@ function getInitialChannel() {
 
 const DEMO_HIDDEN_ORDER_KEY = 'mana-kirana-hidden-orders-v1'
 const THEME_PREFERENCE_KEY = 'mana-kirana-theme-v1'
+const ORDER_ALERT_PREFERENCE_KEY = 'mana-kirana-order-alerts:v2:'
+
+function decodePushApplicationKey(encodedKey) {
+  const padding = '='.repeat((4 - encodedKey.length % 4) % 4)
+  const base64 = (encodedKey + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const raw = window.atob(base64)
+  return Uint8Array.from(raw, (character) => character.charCodeAt(0))
+}
 
 function readThemePreference() {
   try {
@@ -255,7 +266,8 @@ function App() {
   const [deletingOrderId, setDeletingOrderId] = useState('')
   const [demoHiddenOrders, setDemoHiddenOrders] = useState(readDemoHiddenOrders)
   const [notificationsEnabled, setNotificationsEnabled] = useState(false)
-  const [notificationPermission, setNotificationPermission] = useState(() => typeof window !== 'undefined' && 'Notification' in window ? window.Notification.permission : 'unsupported')
+  const [pushConfigured, setPushConfigured] = useState(false)
+  const [notificationPermission, setNotificationPermission] = useState(() => typeof window !== 'undefined' && 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window ? window.Notification.permission : 'unsupported')
   const notificationEnabledRef = useRef(false)
   const availabilitySequence = useRef(new Map())
   const catalogSnapshotRef = useRef('')
@@ -503,15 +515,28 @@ function App() {
   useEffect(() => {
     if (!authUser || !profile?.role) {
       setNotificationsEnabled(false)
+      setPushConfigured(false)
       notificationEnabledRef.current = false
       return
     }
-    const key = 'mana-kirana-order-alerts:v1:' + authUser.id + ':' + profile.role
+    const key = ORDER_ALERT_PREFERENCE_KEY + authUser.id + ':' + profile.role
     let enabled = false
     try { enabled = localStorage.getItem(key) === 'enabled' } catch { enabled = false }
     const granted = typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted'
     setNotificationsEnabled(enabled && granted)
     notificationEnabledRef.current = enabled && granted
+  }, [authUser?.id, profile?.role])
+
+  useEffect(() => {
+    let active = true
+    if (!supabaseConfigured || !authUser || !profile?.role) {
+      setPushConfigured(false)
+      return () => { active = false }
+    }
+    fetchPushSettings()
+      .then((settings) => { if (active) setPushConfigured(Boolean(settings.enabled && settings.publicKey)) })
+      .catch(() => { if (active) setPushConfigured(false) })
+    return () => { active = false }
   }, [authUser?.id, profile?.role])
 
   useEffect(() => {
@@ -607,16 +632,28 @@ function App() {
   }
 
   async function toggleOrderNotifications() {
-    if (!authUser || !profile?.role || typeof window === 'undefined' || !('Notification' in window)) {
-      setNotice('Browser notifications are not available in this browser.')
+    if (!authUser || !profile?.role || typeof window === 'undefined' || !('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+      setNotificationPermission('unsupported')
+      setNotice('Background notifications are not supported by this browser. On iPhone, install Mana Kirana to your Home Screen first.')
       return
     }
-    const key = 'mana-kirana-order-alerts:v1:' + authUser.id + ':' + profile.role
+    const key = ORDER_ALERT_PREFERENCE_KEY + authUser.id + ':' + profile.role
     if (notificationsEnabled) {
+      try {
+        const registration = await navigator.serviceWorker.ready
+        const subscription = await registration.pushManager.getSubscription()
+        if (subscription) {
+          await deleteLivePushSubscription(subscription.endpoint)
+          await subscription.unsubscribe()
+        }
+      } catch (error) {
+        setNotice('Could not turn off background alerts: ' + (error.message || 'Please try again.'))
+        return
+      }
       try { localStorage.removeItem(key) } catch { /* Keep the in-app experience available if storage is blocked. */ }
       notificationEnabledRef.current = false
       setNotificationsEnabled(false)
-      setNotice('Browser order alerts disabled.')
+      setNotice('Background order alerts disabled on this device.')
       return
     }
     let permission = window.Notification.permission
@@ -628,23 +665,44 @@ function App() {
       setNotice(permission === 'denied' ? 'Allow notifications for this site in your browser settings to enable alerts.' : 'Notification permission was not granted.')
       return
     }
+    let subscription
+    let createdSubscription = false
+    try {
+      const settings = await fetchPushSettings()
+      if (!settings.enabled || !settings.publicKey) {
+        setNotice('Background alerts are not connected yet. Keep Mana Kirana open to see order updates.')
+        return
+      }
+      const registration = await navigator.serviceWorker.ready
+      subscription = await registration.pushManager.getSubscription()
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: decodePushApplicationKey(settings.publicKey),
+        })
+        createdSubscription = true
+      }
+      await saveLivePushSubscription(subscription.toJSON())
+    } catch (error) {
+      if (createdSubscription && subscription) await subscription.unsubscribe().catch(() => {})
+      setNotice('Could not enable background alerts: ' + (error.message || 'Please try again.'))
+      return
+    }
     try { localStorage.setItem(key, 'enabled') } catch { /* The setting applies for this open session. */ }
     notificationEnabledRef.current = true
     setNotificationsEnabled(true)
-    if ('serviceWorker' in navigator) {
-      try {
-        const registration = await navigator.serviceWorker.ready
-        await registration.showNotification('Mana Kirana alerts are on', {
-          body: 'This device is ready to show new order updates.',
-          icon: '/pwa-icon-192.png',
-          badge: '/pwa-icon-192.png',
-          tag: 'mana-kirana-alerts-enabled',
-        })
-      } catch {
-        // Keep alerts enabled if this browser cannot show the confirmation notification.
-      }
+    try {
+      const registration = await navigator.serviceWorker.ready
+      await registration.showNotification('Mana Kirana alerts are on', {
+        body: 'This device will receive order updates, even when Mana Kirana is closed.',
+        icon: '/pwa-icon-192.png',
+        badge: '/pwa-icon-192.png',
+        tag: 'mana-kirana-alerts-enabled',
+      })
+    } catch {
+      // Keep alerts enabled if this browser cannot show the confirmation notification.
     }
-    setNotice('Order alerts are on for this device. New updates are checked every few seconds while Mana Kirana is open.')
+    setNotice('Background order alerts are on for this device and account.')
   }
 
   const catalogCategories = useMemo(() => [...new Set(products.map((product) => product.category))], [products])
@@ -1379,7 +1437,7 @@ function App() {
           profileLoading
             ? <section className="access-gate"><h2>Checking account access…</h2><p>Please wait while the selected profile loads.</p></section>
             : !supabaseConfigured || profile?.role === 'shopkeeper'
-              ? <Dashboard orders={visibleOrders} products={products} categories={categories} onAddCategory={addCategory} onRemoveCategory={removeCategory} onUpdateOrder={updateOrder} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onSetRequestedItemRate={setRequestedItemRate} onResetSamples={resetSamples} onSaveProduct={saveProduct} onUploadProductImage={uploadProductImage} onRemoveProductImage={removeProductImage} onAddProduct={addProduct} onRemoveProduct={removeProduct} liveMode={supabaseConfigured} realtimeConnected={realtimeConnected} shopkeeperName={profile?.full_name || (supabaseConfigured ? 'Shopkeeper' : 'Ramesh')} notificationEnabled={notificationsEnabled} notificationPermission={notificationPermission} onToggleNotifications={toggleOrderNotifications} onLoadDailySales={fetchDailySales} onLoadRestock={fetchRestockSuggestions} offers={offers} storeStatus={storeStatus} onCreateOffer={createOffer} onToggleOffer={toggleOffer} onDeleteOffer={deleteOffer} onSaveStoreSettings={saveStoreSettings} onSaveStoreContact={saveStoreContact} onExportReport={exportReport} />
+              ? <Dashboard orders={visibleOrders} products={products} categories={categories} onAddCategory={addCategory} onRemoveCategory={removeCategory} onUpdateOrder={updateOrder} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onSetRequestedItemRate={setRequestedItemRate} onResetSamples={resetSamples} onSaveProduct={saveProduct} onUploadProductImage={uploadProductImage} onRemoveProductImage={removeProductImage} onAddProduct={addProduct} onRemoveProduct={removeProduct} liveMode={supabaseConfigured} realtimeConnected={realtimeConnected} shopkeeperName={profile?.full_name || (supabaseConfigured ? 'Shopkeeper' : 'Ramesh')} notificationEnabled={notificationsEnabled} notificationPermission={notificationPermission} pushConfigured={pushConfigured} onToggleNotifications={toggleOrderNotifications} onLoadDailySales={fetchDailySales} onLoadRestock={fetchRestockSuggestions} offers={offers} storeStatus={storeStatus} onCreateOffer={createOffer} onToggleOffer={toggleOffer} onDeleteOffer={deleteOffer} onSaveStoreSettings={saveStoreSettings} onSaveStoreContact={saveStoreContact} onExportReport={exportReport} />
              : <section className="access-gate">
                <h1>Shopkeeper access</h1>
                <p>{!authUser
@@ -1480,7 +1538,7 @@ function App() {
                 <summary><span>Your regular shopping lists</span><small>Save a basket for a quick repeat order</small></summary>
                 <div className="saved-list-disclosure-body"><SavedShoppingLists key={savedShoppingListsKey} storageKey={savedShoppingListsKey} items={cartItems} products={products} onLoadItems={addSavedItemsToCart} /></div>
               </details>
-              {supabaseConfigured && authUser && <OrderNotificationControl enabled={notificationsEnabled} permission={notificationPermission} onToggle={toggleOrderNotifications} />}
+              {supabaseConfigured && authUser && <OrderNotificationControl enabled={notificationsEnabled} permission={notificationPermission} pushConfigured={pushConfigured} onToggle={toggleOrderNotifications} />}
             </div>
           </section>
         )}
