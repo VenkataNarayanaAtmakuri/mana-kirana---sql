@@ -45,6 +45,7 @@ import {
 import { supabase, supabaseConfigured } from './lib/supabaseClient.js'
 import { prepareProductImage } from './lib/productImage.js'
 import { useVoiceRecognition } from './lib/useVoiceRecognition.js'
+import { normalizeProductSearch, rankProductSuggestions } from './lib/productSearch.js'
 
 function getInitialView() {
   const pathname = typeof window === 'undefined' ? '/' : window.location.pathname.replace(/\/+$/, '') || '/'
@@ -622,9 +623,17 @@ function App() {
   const successOrder = successOrderId ? successOrderSource.find((order) => order.id === successOrderId) || (successOrderSnapshot?.id === successOrderId ? successOrderSnapshot : null) : null
   const visibleProducts = useMemo(() => products.filter((product) => {
     const matchesCategory = category === 'All items' || product.category === category
-    const searchText = (product.name + ' ' + product.local + ' ' + product.category).toLowerCase()
-    return matchesCategory && searchText.includes(search.trim().toLowerCase())
+    const searchText = normalizeProductSearch(product.name + ' ' + product.local + ' ' + product.category)
+    return matchesCategory && searchText.includes(normalizeProductSearch(search))
   }), [category, search, products])
+  const suggestedProducts = useMemo(() => {
+    if (!search.trim() || visibleProducts.length) return []
+    return rankProductSuggestions(search, products, {
+      limit: 3,
+      getFields: (product) => [product.name, product.local],
+      filter: (product) => category === 'All items' || product.category === category,
+    })
+  }, [category, products, search, visibleProducts.length])
   const availableOffers = useMemo(() => offers.filter((offer) =>
     offer.active && new Date(offer.starts_at).getTime() <= Date.now() && (!offer.ends_at || new Date(offer.ends_at).getTime() > Date.now())
   ), [offers])
@@ -1407,6 +1416,11 @@ function App() {
                   <ul className="product-list">{visibleProducts.map((product) => (
                     <ProductCard key={product.id} product={product} quantity={cart[product.id] || 0} onChange={changeQuantity} />
                   ))}</ul>
+                ) : suggestedProducts.length ? (
+                  <div className="voice-search-suggestions" role="group" aria-label="Closest catalogue matches">
+                    <strong>No exact match. Did you mean one of these?</strong>
+                    <div>{suggestedProducts.map(({ item: product }) => <button type="button" key={product.id} onClick={() => setSearch(product.name)}><span>{product.name}</span>{product.local && <small lang="te">{product.local}</small>}</button>)}</div>
+                  </div>
                 ) : (
                   <div className="empty-results"><strong>Nothing matches that search.</strong><span>Try another word or pick a category.</span></div>
                 )}
