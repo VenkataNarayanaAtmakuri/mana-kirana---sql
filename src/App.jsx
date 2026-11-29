@@ -555,6 +555,7 @@ function App() {
       try {
         const alerts = await fetchLiveAlerts()
         if (!active) return
+        setLiveError((current) => current.startsWith('Could not check order alerts:') ? '' : current)
         if (!alertBaselineReady) {
           alerts.forEach((alert) => seenAlertIds.add(alert.id))
           alertBaselineReady = true
@@ -570,7 +571,7 @@ function App() {
         showOrderNotification(title, body, newest.url, newest.id)
         void refreshLiveAccount().catch((error) => setLiveError('An alert arrived, but the order list could not refresh: ' + error.message))
       } catch (error) {
-        if (active) console.warn('Could not check order alerts.', error)
+        if (active) setLiveError('Could not check order alerts: ' + error.message)
       }
     }
     void loadAccount()
