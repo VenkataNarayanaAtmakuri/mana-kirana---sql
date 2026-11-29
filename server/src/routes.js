@@ -929,6 +929,53 @@ router.patch('/order-items/:id/price', requireAuth, requireShopkeeper, async (re
     throw error
   } finally { client.release() }
 })
+
+router.get('/alerts', requireAuth, async (req, res) => {
+  const user = req.session.user
+  const alerts = []
+  if (user.role === 'shopkeeper') {
+    const { rows: newOrders } = await pool.query(`
+      SELECT id,order_number,customer_name,created_at
+      FROM orders
+      WHERE customer_id<>$1 AND created_at>=now()-interval '30 minutes'
+      ORDER BY created_at DESC
+      LIMIT 25
+    `, [user.id])
+    alerts.push(...newOrders.map((order) => ({
+      id: 'order:' + order.id,
+      type: 'new_order',
+      title: 'New customer order',
+      body: 'MK-' + String(order.order_number).padStart(6, '0') + ' from ' + order.customer_name,
+      url: '/shopkeeper',
+      created_at: order.created_at,
+    })))
+  }
+  const { rows: messages } = await pool.query(`
+    SELECT message.id,message.body,message.created_at
+    FROM customer_messages message
+    WHERE message.customer_id=$1
+      AND message.created_at>=now()-interval '30 minutes'
+      AND left(message.body,length('__order_hidden__:')) <> '__order_hidden__:'
+      AND NOT EXISTS (
+        SELECT 1 FROM customer_messages hidden
+        WHERE hidden.customer_id=message.customer_id
+          AND hidden.order_id=message.order_id
+          AND hidden.body='__order_hidden__:customer:' || message.customer_id::text
+      )
+    ORDER BY message.created_at DESC
+    LIMIT 25
+  `, [user.id])
+  alerts.push(...messages.map((message) => ({
+    id: 'message:' + message.id,
+    type: 'order_update',
+    title: 'Order update',
+    body: message.body,
+    url: '/orders',
+    created_at: message.created_at,
+  })))
+  alerts.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+  res.json({ alerts: alerts.slice(0, 25) })
+})
 router.get('/messages', requireAuth, async (req, res) => {
   const { rows } = await pool.query(`
     SELECT message.id,message.body,message.created_at,message.order_id
