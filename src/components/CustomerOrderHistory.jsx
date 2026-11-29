@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { RotateCcw, Trash2 } from 'lucide-react'
+import { Printer, RotateCcw, Trash2 } from 'lucide-react'
 import { formatMoney, formatQuantity, formatReadyTime } from '../data.js'
 import { fetchCustomerSpendingSummary } from '../lib/liveData.js'
 
@@ -57,6 +57,14 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
       .finally(() => { if (active) setSpendingLoading(false) })
     return () => { active = false }
   }, [spendPeriod])
+
+  function printReceipt(event) {
+    const receipt = event.currentTarget.closest('.digital-receipt')
+    if (!receipt || typeof window.print !== 'function') return
+    receipt.setAttribute('data-printing', 'true')
+    window.print()
+    receipt.removeAttribute('data-printing')
+  }
 
   async function shareReceipt(order) {
     const text = receiptText(order)
@@ -145,7 +153,10 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
                         <div><span>Order total</span><strong>{formatMoney(order.total)}</strong></div>
                       </div>
                       {order.items.some((item) => item.lineTotal == null) && <p className="customer-spend-note">Unpriced requests are not included in this confirmed total.</p>}
-                      <button className="digital-receipt-share" type="button" onClick={() => shareReceipt(order)}>Share receipt</button>
+                      <div className="digital-receipt-actions">
+                        <button className="digital-receipt-share" type="button" onClick={() => shareReceipt(order)}>Share receipt</button>
+                        <button className="digital-receipt-print" type="button" onClick={printReceipt}><Printer size={15} aria-hidden="true" />Print or save PDF</button>
+                      </div>
                       <p className="digital-receipt-message" role="status">{receiptMessage}</p>
                     </div>
                   </details>

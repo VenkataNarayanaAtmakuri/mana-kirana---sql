@@ -2861,3 +2861,25 @@ button:active:not(:disabled) { transform: translateY(1px); }
   .install-app-control { flex: 0 0 auto; }
   .install-app-help { left: 0; right: auto; }
 }
+
+
+.voice-search-suggestions { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.voice-search-suggestions > strong { font-size: 13px; }
+.voice-search-suggestions > div { display: flex; flex-wrap: wrap; gap: 7px; }
+.voice-search-suggestions button, .catalogue-voice-suggestions button { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+.voice-search-suggestions button:hover, .catalogue-voice-suggestions button:hover { border-color: var(--primary); }
+.voice-search-suggestions small, .catalogue-voice-suggestions button span[lang="te"] { color: var(--muted); font-size: 12px; }
+.catalogue-voice-field-group { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.catalogue-voice-suggestions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.catalogue-voice-suggestions > small { width: 100%; color: var(--muted); font-size: 11px; }
+.digital-receipt-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.digital-receipt-print { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 700; }
+@media print {
+  @page { margin: 14mm; }
+  body * { visibility: hidden !important; }
+  .digital-receipt[data-printing="true"], .digital-receipt[data-printing="true"] * { visibility: visible !important; }
+  .digital-receipt[data-printing="true"] { position: absolute !important; top: 0 !important; left: 0 !important; width: 100% !important; border: 0 !important; border-radius: 0 !important; background: #fff !important; color: #111 !important; }
+  .digital-receipt[data-printing="true"] summary, .digital-receipt-actions, .digital-receipt-message { display: none !important; }
+  .digital-receipt-body { padding: 0 !important; background: #fff !important; color: #111 !important; }
+  .digital-receipt-heading span, .digital-receipt-heading time, .digital-receipt-lines li span { color: #444 !important; }
+}

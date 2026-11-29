@@ -13,6 +13,24 @@ const PgSession = connectPgSimple(session)
 app.disable('x-powered-by')
 app.use(cors({ origin: process.env.FRONTEND_URL || 'http://localhost:5173', credentials: true }))
 app.use(express.json({ limit: '100kb' }))
+app.use('/api', (req, res, next) => {
+  const startedAt = process.hrtime.bigint()
+  res.once('finish', () => {
+    const durationMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000
+    if (durationMs < 750 && res.statusCode < 500) return
+    const route = req.route?.path
+      ? (req.baseUrl || '/api') + req.route.path
+      : req.path
+    console.warn(JSON.stringify({
+      event: res.statusCode >= 500 ? 'api_request_error' : 'api_request_slow',
+      method: req.method,
+      route,
+      status: res.statusCode,
+      durationMs: Math.round(durationMs),
+    }))
+  })
+  next()
+})
 app.use(session({
   name: 'mk.sid', store: new PgSession({ pool, tableName: 'user_sessions', createTableIfMissing: false }),
   secret: process.env.SESSION_SECRET || '', resave: false, saveUninitialized: false,

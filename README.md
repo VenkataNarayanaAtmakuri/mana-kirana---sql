@@ -154,6 +154,28 @@ The routes below are relative to the configured backend URL.
 - A full production security review, CSRF defense for cookie-authenticated mutations, audit logging, backup/restore drill, and deployment-specific TLS/CORS review are still required.
 - Run `npm run build` in the project root and `npm run check` in `server/`. The check script validates JavaScript syntax; it is not an end-to-end test. With a configured PostgreSQL database, start the API using `npm start` and verify the app flows before production.
 
+## Database backup and restore drill
+
+Use PostgreSQL client tools (`pg_dump` and `pg_restore`) to create an export and validate it against a separate empty Neon database or temporary branch. Never restore over the live database during a drill.
+
+In PowerShell, with `DATABASE_URL` set only in your local session:
+
+```powershell
+$backupDirectory = Join-Path $env:USERPROFILE 'Documents\ManaKiranaBackups'
+New-Item -ItemType Directory -Force -Path $backupDirectory | Out-Null
+$backupPath = Join-Path $backupDirectory ('mana-kirana-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.dump')
+pg_dump --format=custom --no-owner --no-acl --file $backupPath $env:DATABASE_URL
+pg_restore --list $backupPath
+```
+
+For a restore drill, create a separate empty database/branch first, set its connection string as `RESTORE_DATABASE_URL`, then run:
+
+```powershell
+pg_restore --dbname $env:RESTORE_DATABASE_URL --no-owner --no-acl --exit-on-error $backupPath
+```
+
+Point a temporary app deployment or local API at the restored database and verify the health endpoint, catalogue, and order history. Do not use `--clean` against production. Database exports contain customer and order data: store them outside the Git repository, restrict access, encrypt them at rest, and verify Neon retention/PITR settings in the project dashboard. This runbook describes a manual export and restore check; it does not verify that a provider-side backup is enabled.
+
 ## Supabase rollback / preservation
 
 The original Supabase project and its data are untouched. Keep the old ZIP and Supabase project until this new copy has been tested and you explicitly approve a production cutover. Do not delete the old project as part of this setup.
