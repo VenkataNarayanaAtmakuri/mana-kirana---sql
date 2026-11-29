@@ -42,6 +42,10 @@ export async function fetchLiveOrders(scope = 'customer') {
   })
 }
 export async function fetchCustomerMessages() { return request('/api/messages') }
+export async function fetchLiveAlerts() {
+  const data = await request('/api/alerts')
+  return Array.isArray(data.alerts) ? data.alerts : []
+}
 export async function fetchDailySales(date) { return request('/api/reports/daily-sales?date=' + encodeURIComponent(date)) }
 export async function fetchRestockSuggestions() { return request('/api/reports/restock') }
 export async function createLiveOffer(details) { return request('/api/offers', { method: 'POST', body: JSON.stringify(details) }) }
@@ -140,3 +144,4 @@ function poll(onChange, onStatus, intervalMs) {
 }
 export function subscribeToCatalog(onChange, onStatus) { return poll(onChange, onStatus, 30000) }
 export function subscribeToAccount(onChange, onStatus) { return poll(onChange, onStatus, 20000) }
+export function subscribeToAlerts(onChange, onStatus) { return poll(onChange, onStatus, 5000) }
