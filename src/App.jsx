@@ -531,19 +531,7 @@ function App() {
         if (!active) return
         const snapshot = JSON.stringify([nextOrders, nextCustomerOrders, nextMessages])
         if (baseline?.snapshot === snapshot) return
-        if (baseline && notificationEnabledRef.current && typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
-          const previousOrderIds = new Set(baseline.orders)
-          const newOrder = isShopkeeper ? nextOrders.find((order) => order.status === 'pending' && !previousOrderIds.has(order.dbId || order.id)) : null
-          const previousMessageIds = new Set(baseline.messages)
-          const newMessage = nextMessages.find((message) => !previousMessageIds.has(message.id))
-          if (newOrder) showOrderNotification('New customer order', newOrder.id + ' from ' + newOrder.name)
-          else if (newMessage) showOrderNotification('Order update', newMessage.body)
-        }
-        baseline = {
-          snapshot,
-          orders: nextOrders.map((order) => order.dbId || order.id),
-          messages: nextMessages.map((message) => message.id),
-        }
+        baseline = { snapshot }
         setOrders(nextOrders)
         setCustomerOrders(isShopkeeper ? nextCustomerOrders : nextOrders)
         setCustomerMessages(nextMessages)
