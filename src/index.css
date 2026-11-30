@@ -2967,3 +2967,11 @@ button:active:not(:disabled) { transform: translateY(1px); }
   html { scroll-padding-top: 0; }
   #shop-products { scroll-margin-top: 12px; }
 }
+
+
+/* Keep long basket item lists in the main basket scroll area on mobile. */
+@media (max-width: 899px) {
+  .mobile-cart-drawer { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .mobile-cart-drawer .cart-panel { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .mobile-cart-drawer .cart-items { max-height: none; overflow: visible; }
+}
