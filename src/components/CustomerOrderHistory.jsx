@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Printer, RotateCcw, Trash2 } from 'lucide-react'
+import { Check, Pencil, Printer, RotateCcw, Star, Trash2, X } from 'lucide-react'
 import { formatMoney, formatQuantity, formatReadyTime } from '../data.js'
 import { fetchCustomerSpendingSummary } from '../lib/liveData.js'
 
@@ -9,6 +9,7 @@ const ORDER_STATUS = {
   ready: { label: 'Ready for pickup', className: 'ready' },
   collected: { label: 'Collected', className: 'collected' },
   rejected: { label: 'Declined', className: 'rejected' },
+  cancelled: { label: 'Cancelled', className: 'rejected' },
 }
 
 function formatReceiptDate(value) {
@@ -39,7 +40,46 @@ function receiptText(order) {
   return lines.join('\n')
 }
 
-export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOrderId, onReorderOrder }) {
+function PickupRating({ order, busy, onSave }) {
+  const [rating, setRating] = useState(Number(order.rating?.value) || 0)
+  const [comment, setComment] = useState(order.rating?.comment || '')
+  useEffect(() => {
+    setRating(Number(order.rating?.value) || 0)
+    setComment(order.rating?.comment || '')
+  }, [order.rating?.value, order.rating?.comment])
+  return (
+    <form className="pickup-rating" onSubmit={(event) => { event.preventDefault(); if (rating) onSave(order.dbId, rating, comment) }}>
+      <strong>{order.rating ? 'Your pickup rating' : 'Rate the pickup experience'}</strong>
+      <div className="pickup-rating-stars" role="group" aria-label="Pickup rating from 1 to 5 stars">
+        {[1, 2, 3, 4, 5].map((value) => <button key={value} type="button" className={value <= rating ? 'is-selected' : ''} onClick={() => setRating(value)} aria-label={value + (value === 1 ? ' star' : ' stars')} aria-pressed={rating === value}><Star size={19} fill={value <= rating ? 'currentColor' : 'none'} /></button>)}
+      </div>
+      <label><span>Optional comment</span><textarea value={comment} maxLength={500} onChange={(event) => setComment(event.target.value)} placeholder="Anything we could improve?" rows={2} /></label>
+      <button className="pickup-rating-submit" type="submit" disabled={!rating || busy}>{busy ? 'Saving…' : order.rating ? 'Update rating' : 'Send rating'}</button>
+    </form>
+  )
+}
+
+function SubstitutionUpdates({ order, busyId, onRespond }) {
+  if (!order.substitutions?.length) return null
+  return <section className="customer-substitution-updates" aria-label="Suggested substitutions">
+    <strong>Suggested replacements</strong>
+    {order.substitutions.map((proposal) => (
+      <article key={proposal.id} className="customer-substitution-card">
+        <p><span>{proposal.originalName}</span><span aria-hidden="true">→</span><strong>{proposal.proposedName}</strong></p>
+        <small>{formatQuantity(proposal.quantity, proposal.unit)} · {formatMoney(proposal.proposedUnitPrice)} per {proposal.unit} · {formatMoney(proposal.proposedLineTotal)} total</small>
+        {proposal.status === 'pending' && order.status !== 'ready' && <div className="customer-substitution-actions">
+          <button type="button" className="substitution-accept-button" onClick={() => onRespond(proposal.id, 'accepted')} disabled={Boolean(busyId)}><Check size={14} />{busyId === proposal.id ? 'Saving…' : 'Approve'}</button>
+          <button type="button" className="substitution-decline-button" onClick={() => onRespond(proposal.id, 'declined')} disabled={Boolean(busyId)}><X size={14} />Decline</button>
+        </div>}
+        {proposal.status === 'pending' && order.status === 'ready' && <small role="status">Ask the shopkeeper about this replacement before pickup.</small>}
+        {proposal.status === 'accepted' && <small className="substitution-result">Approved</small>}
+        {proposal.status === 'declined' && <small className="substitution-result">Declined · the shopkeeper will review the item</small>}
+      </article>
+    ))}
+  </section>
+}
+
+export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOrderId, onReorderOrder, onEditOrder, onCancelOrder, onRespondSubstitution, substitutionBusyId, onSaveRating, ratingBusyId, liveMode = false }) {
   const [spendPeriod, setSpendPeriod] = useState('month')
   const [spending, setSpending] = useState(null)
   const [spendingLoading, setSpendingLoading] = useState(true)
@@ -115,6 +155,7 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
                   <span className={'status-pill status-' + status.className}>{status.label}</span>
                 </div>
                 <p className="customer-order-items">{order.items.map((item) => item.name + ' · ' + formatQuantity(item.quantity, item.unit)).join(', ')}</p>
+                <SubstitutionUpdates order={order} busyId={substitutionBusyId} onRespond={onRespondSubstitution} />
                 {order.status === 'ready' && /^\d{4}$/.test(String(order.pickupPin || '')) && <div className="customer-pickup-pin customer-history-pickup-pin"><span>Show this 4-digit PIN at pickup</span><strong>{order.pickupPin}</strong></div>}
                 {order.discountAmount > 0 && <p className="customer-order-discount">{order.offerCode} saved {formatMoney(order.discountAmount)} on this order.</p>}
                 <div className="customer-order-bottom">
@@ -122,7 +163,11 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
                   <strong>{formatMoney(order.total)}</strong>
                 </div>
                 {order.status === 'ready' && order.shopkeeperRemoved && <p className="customer-order-expiry-note">The shopkeeper removed this uncollected order from their active list after 24 hours. You can now remove it from your history.</p>}
-                {(order.status === 'collected' || order.status === 'rejected' || (order.status === 'ready' && order.shopkeeperRemoved)) && (
+                {order.status === 'pending' && liveMode && <div className="customer-order-actions customer-pending-order-actions">
+                  <button className="customer-order-edit" type="button" onClick={() => onEditOrder(order)}><Pencil size={15} />Edit order</button>
+                  <button className="customer-order-delete" type="button" onClick={() => onCancelOrder(order)} disabled={deletingOrderId === order.id}><X size={15} />{deletingOrderId === order.id ? 'Cancelling…' : 'Cancel order'}</button>
+                </div>}
+                {(order.status === 'collected' || order.status === 'rejected' || order.status === 'cancelled' || (order.status === 'ready' && order.shopkeeperRemoved)) && (
                   <div className="customer-order-actions">
                     {order.status === 'collected' && (
                       <button className="customer-order-reorder" type="button" onClick={() => onReorderOrder(order)} aria-label={'Reorder ' + order.id}>
@@ -130,11 +175,13 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
                       </button>
                     )}
                     <button className="customer-order-delete" type="button" onClick={() => onDeleteOrder(order.id)} disabled={deletingOrderId === order.id} aria-label={'Remove order ' + order.id + ' from customer history'}>
-                      <Trash2 size={15} />{deletingOrderId === order.id ? 'Deleting…' : order.status === 'rejected' ? 'Remove declined order' : 'Remove from my history'}
+                      <Trash2 size={15} />{deletingOrderId === order.id ? 'Deleting…' : order.status === 'rejected' ? 'Remove declined order' : order.status === 'cancelled' ? 'Remove cancelled order' : 'Remove from my history'}
                     </button>
                   </div>
                 )}
                 {order.status === 'collected' && (
+                  <>
+                  {liveMode && <PickupRating order={order} busy={ratingBusyId === order.dbId} onSave={onSaveRating} />}
                   <details className="digital-receipt">
                     <summary>View digital receipt</summary>
                     <div className="digital-receipt-body">
@@ -160,6 +207,7 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
                       <p className="digital-receipt-message" role="status">{receiptMessage}</p>
                     </div>
                   </details>
+                  </>
                 )}
               </li>
             )
@@ -168,7 +216,7 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
       ) : (
         <p className="customer-order-empty">Orders you place will appear here.</p>
       )}
-      <p className="customer-order-note">You can remove declined or collected orders from your history. If a Ready order is uncollected for 24 hours and the shopkeeper removes it from their active list, you can remove it too. Removing an order from your history does not erase its stored details.</p>
+      <p className="customer-order-note">You can edit or cancel orders while they are still waiting for shopkeeper action. You can remove declined, cancelled, or collected orders from your history. Removing an order from your history does not erase its stored details.</p>
     </section>
   )
 }
