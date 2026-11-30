@@ -85,7 +85,12 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
   const [spendingLoading, setSpendingLoading] = useState(true)
   const [spendingError, setSpendingError] = useState('')
   const [receiptMessage, setReceiptMessage] = useState('')
-  const sortedOrders = [...orders].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+  const sortedOrders = [...orders].sort((a, b) => {
+    const aActive = ['pending', 'preparing', 'ready'].includes(a.status)
+    const bActive = ['pending', 'preparing', 'ready'].includes(b.status)
+    if (aActive !== bActive) return aActive ? -1 : 1
+    return new Date(b.createdAt) - new Date(a.createdAt)
+  })
 
   useEffect(() => {
     let active = true
@@ -129,21 +134,6 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
         <div><h2>Your orders</h2><span>Orders from this account</span></div>
         <span>{orders.length} {orders.length === 1 ? 'order' : 'orders'}</span>
       </div>
-      <section className="customer-spend-summary" aria-label="Spending summary">
-        <div className="customer-spend-heading">
-          <div><strong>Grocery spending</strong><span>Recorded totals for collected orders</span></div>
-          <div className="spend-period-toggle" role="group" aria-label="Spending period">
-            <button type="button" aria-pressed={spendPeriod === 'week'} onClick={() => setSpendPeriod('week')}>This week</button>
-            <button type="button" aria-pressed={spendPeriod === 'month'} onClick={() => setSpendPeriod('month')}>This month</button>
-          </div>
-        </div>
-        {spendingLoading ? <p className="customer-spend-note">Loading spending summary…</p> : spendingError
-          ? <p className="customer-spend-note" role="status">Could not load spending summary: {spendingError}</p>
-          : <>
-            <div className="customer-spend-total"><strong>{formatMoney(spending?.total || 0)}</strong><span>{spending?.orderCount || 0} collected {(spending?.orderCount || 0) === 1 ? 'order' : 'orders'} {spendPeriod === 'week' ? 'this week' : 'this month'}</span></div>
-            {spending?.unpricedOrderCount > 0 && <p className="customer-spend-note">{spending.unpricedOrderCount} collected {spending.unpricedOrderCount === 1 ? 'order includes' : 'orders include'} an item whose price is not recorded; that amount is not included.</p>}
-          </>}
-      </section>
       {sortedOrders.length ? (
         <ul className="customer-order-list">
           {sortedOrders.map((order) => {
@@ -216,6 +206,21 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
       ) : (
         <p className="customer-order-empty">Orders you place will appear here.</p>
       )}
+      <section className="customer-spend-summary" aria-label="Spending summary">
+        <div className="customer-spend-heading">
+          <div><strong>Grocery spending</strong><span>Recorded totals for collected orders</span></div>
+          <div className="spend-period-toggle" role="group" aria-label="Spending period">
+            <button type="button" aria-pressed={spendPeriod === 'week'} onClick={() => setSpendPeriod('week')}>This week</button>
+            <button type="button" aria-pressed={spendPeriod === 'month'} onClick={() => setSpendPeriod('month')}>This month</button>
+          </div>
+        </div>
+        {spendingLoading ? <p className="customer-spend-note">Loading spending summary…</p> : spendingError
+          ? <p className="customer-spend-note" role="status">Could not load spending summary: {spendingError}</p>
+          : <>
+            <div className="customer-spend-total"><strong>{formatMoney(spending?.total || 0)}</strong><span>{spending?.orderCount || 0} collected {(spending?.orderCount || 0) === 1 ? 'order' : 'orders'} {spendPeriod === 'week' ? 'this week' : 'this month'}</span></div>
+            {spending?.unpricedOrderCount > 0 && <p className="customer-spend-note">{spending.unpricedOrderCount} collected {spending.unpricedOrderCount === 1 ? 'order includes' : 'orders include'} an item whose price is not recorded; that amount is not included.</p>}
+          </>}
+      </section>
       <p className="customer-order-note">You can edit or cancel orders while they are still waiting for shopkeeper action. You can remove declined, cancelled, or collected orders from your history. Removing an order from your history does not erase its stored details.</p>
     </section>
   )

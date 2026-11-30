@@ -2960,3 +2960,10 @@ button:active:not(:disabled) { transform: translateY(1px); }
   .substitution-suggest-button { width: 100%; }
   .cart-edit-order-banner { align-items: flex-start; flex-direction: column; }
 }
+
+/* Keep the catalogue anchor clear of the two-row sticky account header. */
+#shop-products { scroll-margin-top: 124px; }
+@media (max-width: 560px) {
+  html { scroll-padding-top: 0; }
+  #shop-products { scroll-margin-top: 12px; }
+}
