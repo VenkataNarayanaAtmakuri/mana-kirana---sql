@@ -2884,11 +2884,11 @@ button:active:not(:disabled) { transform: translateY(1px); }
 
   .add-product-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .add-product-fields > .catalogue-voice-field-group { grid-column: 1 / -1; }
-  .catalogue-voice-field .inventory-voice-entry { align-items: stretch; gap: 8px; }
-  .catalogue-voice-field .inventory-voice-entry > input { min-height: 44px; padding: 8px 10px; font-size: 16px; }
-  .catalogue-voice-field .inventory-voice-control { min-width: 0; }
-  .catalogue-voice-field .inventory-voice-button { min-width: 126px; min-height: 44px; padding: 8px 10px; font-size: 12px; white-space: nowrap; }
-  .catalogue-voice-field .inventory-voice-message { max-width: 100%; }
+  .catalogue-voice-field .inventory-voice-entry { display: grid; grid-template-columns: minmax(0, 1fr) minmax(126px, auto); align-items: start; gap: 8px; }
+  .catalogue-voice-field .inventory-voice-entry > input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; font-size: 16px; }
+  .catalogue-voice-field .inventory-voice-control { display: contents; min-width: 0; }
+  .catalogue-voice-field .inventory-voice-button { grid-column: 2; grid-row: 1; width: 100%; min-width: 126px; min-height: 44px; padding: 8px 10px; font-size: 12px; white-space: nowrap; }
+  .catalogue-voice-field .inventory-voice-message { grid-column: 1 / -1; grid-row: 2; width: 100%; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .add-product-fields input, .add-product-fields select { min-height: 44px; font-size: 16px; scroll-margin-block: 14px; }
   .catalogue-voice-field-group:focus-within .catalogue-voice-suggestions { display: none; }
 
