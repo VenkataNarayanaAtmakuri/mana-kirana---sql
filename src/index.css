@@ -2889,7 +2889,8 @@ button:active:not(:disabled) { transform: translateY(1px); }
   .catalogue-voice-field .inventory-voice-control { min-width: 0; }
   .catalogue-voice-field .inventory-voice-button { min-width: 126px; min-height: 44px; padding: 8px 10px; font-size: 12px; white-space: nowrap; }
   .catalogue-voice-field .inventory-voice-message { max-width: 100%; }
-  .add-product-fields input, .add-product-fields select { min-height: 44px; font-size: 16px; }
+  .add-product-fields input, .add-product-fields select { min-height: 44px; font-size: 16px; scroll-margin-block: 14px; }
+  .catalogue-voice-field-group:focus-within .catalogue-voice-suggestions { display: none; }
 
   .add-product-actions { align-items: stretch; flex-direction: column; gap: 9px; }
   .add-product-actions .btn { min-height: 46px; width: 100%; justify-content: center; }
