@@ -2863,6 +2863,38 @@ button:active:not(:disabled) { transform: translateY(1px); }
 }
 
 
+/* Mobile shopkeeper catalogue form */
+@media (max-width: 600px) {
+  .add-product-form { gap: 12px; padding: 12px; }
+  .add-product-heading { align-items: flex-start; }
+  .add-product-heading h3 { font-size: 18px; }
+  .add-product-heading p { max-width: 34ch; font-size: 12px; line-height: 1.45; }
+
+  .starter-grocery-panel { gap: 6px; margin-bottom: 0; padding: 10px; }
+  .starter-grocery-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 4px 1px 7px;
+    overscroll-behavior-inline: contain;
+    scroll-snap-type: x proximity;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+  }
+  .starter-grocery-list button { flex: 0 0 auto; min-height: 36px; white-space: nowrap; scroll-snap-align: start; }
+
+  .add-product-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .add-product-fields > .catalogue-voice-field-group { grid-column: 1 / -1; }
+  .catalogue-voice-field .inventory-voice-entry { align-items: stretch; gap: 8px; }
+  .catalogue-voice-field .inventory-voice-entry > input { min-height: 44px; padding: 8px 10px; font-size: 16px; }
+  .catalogue-voice-field .inventory-voice-control { min-width: 0; }
+  .catalogue-voice-field .inventory-voice-button { min-width: 126px; min-height: 44px; padding: 8px 10px; font-size: 12px; white-space: nowrap; }
+  .catalogue-voice-field .inventory-voice-message { max-width: 100%; }
+  .add-product-fields input, .add-product-fields select { min-height: 44px; font-size: 16px; }
+
+  .add-product-actions { align-items: stretch; flex-direction: column; gap: 9px; }
+  .add-product-actions .btn { min-height: 46px; width: 100%; justify-content: center; }
+}
+
 .voice-search-suggestions { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
 .voice-search-suggestions > strong { font-size: 13px; }
 .voice-search-suggestions > div { display: flex; flex-wrap: wrap; gap: 7px; }
