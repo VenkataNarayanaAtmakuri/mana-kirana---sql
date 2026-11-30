@@ -34,12 +34,12 @@ function readyDeleteAvailability(order) {
   return { enabled: false, label: 'Delete available in ' + hours + 'h ' + String(minutes).padStart(2, '0') + 'm' }
 }
 
-function VoiceDictationButton({ language, onTranscript, label = 'Speak' }) {
+function VoiceDictationButton({ language, onTranscript, label = 'Speak', preserveInputFocus = false }) {
   const { listening, message, supported, toggle } = useVoiceRecognition({ language, onTranscript })
 
   return (
     <div className="inventory-voice-control">
-      <button className="inventory-voice-button" type="button" onClick={toggle} aria-pressed={listening} aria-label={listening ? 'Stop voice input' : label} title={listening ? 'Stop listening' : supported ? label : 'Voice recognition may not be available in this browser'}>
+      <button className="inventory-voice-button" type="button" onPointerDown={preserveInputFocus ? (event) => event.preventDefault() : undefined} onClick={toggle} aria-pressed={listening} aria-label={listening ? 'Stop voice input' : label} title={listening ? 'Stop listening' : supported ? label : 'Voice recognition may not be available in this browser'}>
         {listening ? <MicOff size={15} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
         <span>{listening ? 'Stop' : label}</span>
       </button>
@@ -329,11 +329,11 @@ function AddProductForm({ categories, products = [], onAddProduct }) {
       </div>
       <div className="add-product-fields">
         <div className="catalogue-voice-field-group">
-          <label className="catalogue-voice-field"><span>Item name <small>English</small></span><div className="inventory-voice-entry"><input name="catalogue-name" data-next-field="catalogue-local" enterKeyHint="next" value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Moong dal" required /><VoiceDictationButton language="en-IN" onTranscript={setName} label="Speak English" /></div></label>
+          <div className="catalogue-voice-field"><label htmlFor="catalogue-item-name"><span>Item name <small>English</small></span></label><div className="inventory-voice-entry"><input id="catalogue-item-name" name="catalogue-name" data-next-field="catalogue-local" enterKeyHint="next" value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Moong dal" required /><VoiceDictationButton language="en-IN" onTranscript={setName} label="Speak English" preserveInputFocus /></div></div>
           {nameSuggestions.length > 0 && <div className="catalogue-voice-suggestions"><small>Possible matches · tap to correct</small>{nameSuggestions.map(({ item }) => <button key={item.name} type="button" onClick={() => chooseStarter(item)}>{item.name} <span lang="te">{item.local}</span></button>)}</div>}
         </div>
         <div className="catalogue-voice-field-group">
-          <label className="catalogue-voice-field"><span>Telugu name <small>optional</small></span><div className="inventory-voice-entry"><input name="catalogue-local" data-next-field="catalogue-rate" enterKeyHint="next" value={local} onChange={(event) => setLocal(event.target.value)} placeholder="స్థానిక పేరు" /><VoiceDictationButton language="te-IN" onTranscript={setLocal} label="తెలుగు" /></div></label>
+          <div className="catalogue-voice-field"><label htmlFor="catalogue-local-name"><span>Telugu name <small>optional</small></span></label><div className="inventory-voice-entry"><input id="catalogue-local-name" name="catalogue-local" data-next-field="catalogue-rate" enterKeyHint="next" value={local} onChange={(event) => setLocal(event.target.value)} placeholder="స్థానిక పేరు" /><VoiceDictationButton language="te-IN" onTranscript={setLocal} label="తెలుగు" preserveInputFocus /></div></div>
           {localSuggestions.length > 0 && <div className="catalogue-voice-suggestions"><small>Possible matches · tap to correct</small>{localSuggestions.map(({ item }) => <button key={item.name} type="button" onClick={() => chooseStarter(item)}>{item.name} <span lang="te">{item.local}</span></button>)}</div>}
         </div>
         <label><span>Category</span><select value={category} onChange={(event) => setCategory(event.target.value)} required><option value="" disabled>Choose a category</option>{categories.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
