@@ -95,8 +95,12 @@ const pickupPinOrderLimiter = createPersistentRateLimiter({ namespace: 'pickup-p
 const offerValidationLimiter = createPersistentRateLimiter({ namespace: 'offer-validation', windowMs: 15 * 60 * 1000, limit: 30, message: 'Too many offer checks. Try again later.' })
 const orderIpLimiter = createPersistentRateLimiter({ namespace: 'order-ip', windowMs: 60 * 60 * 1000, limit: 30, message: 'Too many orders from this network. Try again later.' })
 const orderCustomerLimiter = createPersistentRateLimiter({ namespace: 'order-customer', windowMs: 60 * 60 * 1000, limit: 10, message: 'Too many orders from this account. Try again later.', keyFor: (req) => req.session.user?.id || req.ip })
+const orderMutationLimiter = createPersistentRateLimiter({ namespace: 'order-customer-changes', windowMs: 60 * 60 * 1000, limit: 20, message: 'Too many order changes. Try again later.', keyFor: (req) => req.session.user?.id || req.ip })
 const availabilityLimiter = createPersistentRateLimiter({ namespace: 'catalog-availability', windowMs: 15 * 60 * 1000, limit: 120, message: 'Too many availability checks. Try again later.' })
 const pushSubscriptionLimiter = createPersistentRateLimiter({ namespace: 'push-subscription', windowMs: 15 * 60 * 1000, limit: 20, message: 'Too many notification setting changes. Try again later.' })
+const stockAlertLimiter = createPersistentRateLimiter({ namespace: 'back-in-stock', windowMs: 15 * 60 * 1000, limit: 40, message: 'Too many stock alert changes. Try again later.' })
+const substitutionLimiter = createPersistentRateLimiter({ namespace: 'order-substitution', windowMs: 60 * 60 * 1000, limit: 30, message: 'Too many substitution requests. Try again later.' })
+const pickupRatingLimiter = createPersistentRateLimiter({ namespace: 'pickup-rating', windowMs: 60 * 60 * 1000, limit: 10, message: 'Too many rating updates. Try again later.' })
 const phoneE164 = (input) => {
   const digits = String(input || '').replace(/\D/g, '')
   if (digits.length === 10 && /^[6-9]/.test(digits)) return '+91' + digits
@@ -472,6 +476,49 @@ router.post('/catalog/availability', availabilityLimiter, async (req, res) => {
     })),
   })
 })
+router.get('/back-in-stock', requireAuth, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      'SELECT product_id FROM back_in_stock_subscriptions WHERE customer_id=$1 ORDER BY created_at DESC',
+      [req.session.user.id],
+    )
+    res.json({ productIds: rows.map((row) => row.product_id) })
+  } catch (error) {
+    if (error.code === '42P01') return res.status(503).json({ error: 'Apply server/sql/migrations/20261130_customer_experience_features.sql before using back-in-stock alerts.' })
+    throw error
+  }
+})
+router.post('/back-in-stock/:productId', requireAuth, stockAlertLimiter, async (req, res) => {
+  if (!PRODUCT_ID_PATTERN.test(req.params.productId)) return res.status(404).json({ error: 'Catalogue item not found.' })
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const { rows } = await client.query('SELECT id,stock FROM products WHERE id=$1 AND active=true FOR UPDATE', [req.params.productId])
+    if (!rows[0]) throw new ApiError(404, 'Catalogue item not found.')
+    if (Number(rows[0].stock) > 0) throw new ApiError(409, 'This item is back in stock now. Refresh the catalogue to order it.')
+    await client.query(
+      'INSERT INTO back_in_stock_subscriptions(customer_id,product_id) VALUES($1,$2) ON CONFLICT(customer_id,product_id) DO NOTHING',
+      [req.session.user.id, req.params.productId],
+    )
+    await client.query('COMMIT')
+    res.status(201).json({ productId: req.params.productId, subscribed: true })
+  } catch (error) {
+    await client.query('ROLLBACK')
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    if (error.code === '42P01') return res.status(503).json({ error: 'Apply server/sql/migrations/20261130_customer_experience_features.sql before using back-in-stock alerts.' })
+    throw error
+  } finally { client.release() }
+})
+router.delete('/back-in-stock/:productId', requireAuth, stockAlertLimiter, async (req, res) => {
+  if (!PRODUCT_ID_PATTERN.test(req.params.productId)) return res.status(404).json({ error: 'Catalogue item not found.' })
+  try {
+    await pool.query('DELETE FROM back_in_stock_subscriptions WHERE customer_id=$1 AND product_id=$2', [req.session.user.id, req.params.productId])
+    res.json({ productId: req.params.productId, subscribed: false })
+  } catch (error) {
+    if (error.code === '42P01') return res.status(503).json({ error: 'Apply server/sql/migrations/20261130_customer_experience_features.sql before using back-in-stock alerts.' })
+    throw error
+  }
+})
 router.get('/products/:id/image', async (req, res) => {
   if (!PRODUCT_ID_PATTERN.test(req.params.id)) return res.status(404).json({ error: 'Product image not found.' })
   try {
@@ -629,9 +676,40 @@ router.patch('/products/:id', requireAuth, requireShopkeeper, async (req, res) =
   const hasExpiry = Object.prototype.hasOwnProperty.call(req.body, 'expiresOn')
   const expiresOn = hasExpiry ? normalizeDateOnly(req.body.expiresOn) : null
   if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(stock) || stock < 0 || (hasExpiry && expiresOn === undefined)) return res.status(400).json({ error: 'Price, stock, and expiry date are invalid.' })
-  const { rows } = await pool.query('UPDATE products SET price=$1,stock=$2,expires_on=CASE WHEN $3::boolean THEN $4::date ELSE expires_on END,updated_at=now() WHERE id=$5 AND active=true RETURNING id', [price, stock, hasExpiry, expiresOn, req.params.id])
-  if (!rows[0]) return res.status(404).json({ error: 'Product not found.' })
-  res.json(rows[0])
+  const client = await pool.connect()
+  let restockSubscribers = []
+  let productName = ''
+  try {
+    await client.query('BEGIN')
+    const existing = await client.query('SELECT id,name,stock FROM products WHERE id=$1 AND active=true FOR UPDATE', [req.params.id])
+    if (!existing.rows[0]) throw new ApiError(404, 'Product not found.')
+    productName = existing.rows[0].name
+    const { rows } = await client.query('UPDATE products SET price=$1,stock=$2,expires_on=CASE WHEN $3::boolean THEN $4::date ELSE expires_on END,updated_at=now() WHERE id=$5 AND active=true RETURNING id', [price, stock, hasExpiry, expiresOn, req.params.id])
+    if (Number(existing.rows[0].stock) <= 0 && stock > 0) {
+      const subscriptions = await client.query('DELETE FROM back_in_stock_subscriptions WHERE product_id=$1 RETURNING customer_id', [req.params.id])
+      restockSubscribers = [...new Set(subscriptions.rows.map((row) => row.customer_id))]
+      if (restockSubscribers.length) {
+        const body = productName + ' is back in stock. Visit Mana Kirana to place your order.'
+        await client.query(
+          'INSERT INTO customer_messages(customer_id,body) SELECT subscriber.customer_id,$2 FROM unnest($1::uuid[]) AS subscriber(customer_id)',
+          [restockSubscribers, body],
+        )
+      }
+    }
+    await client.query('COMMIT')
+    if (restockSubscribers.length) schedulePushNotification(() => sendPushNotification(restockSubscribers, {
+      title: 'Back in stock',
+      body: productName + ' is available again at Mana Kirana.',
+      url: '/',
+      tag: 'back-in-stock-' + req.params.id,
+    }))
+    res.json(rows[0])
+  } catch (error) {
+    await client.query('ROLLBACK')
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    if (error.code === '42P01') return res.status(503).json({ error: 'Apply server/sql/migrations/20261130_customer_experience_features.sql before using back-in-stock alerts.' })
+    throw error
+  } finally { client.release() }
 })
 router.delete('/products/:id/image', requireAuth, requireShopkeeper, async (req, res) => {
   if (!PRODUCT_ID_PATTERN.test(req.params.id)) return res.status(404).json({ error: 'Product image not found.' })
@@ -681,6 +759,27 @@ router.get('/orders', requireAuth, async (req, res) => {
         AND shopkeeper_hidden.customer_id=o.customer_id
         AND left(shopkeeper_hidden.body,length('__order_hidden__:shopkeeper:'))='__order_hidden__:shopkeeper:'
     ) AS shopkeeper_removed,
+    COALESCE((
+      SELECT json_agg(json_build_object(
+        'id',proposal.id,
+        'order_item_id',proposal.order_item_id,
+        'original_name',proposal.original_name,
+        'original_unit_price',proposal.original_unit_price,
+        'proposed_product_id',proposal.proposed_product_id,
+        'proposed_name',proposal.proposed_name,
+        'proposed_emoji',proposal.proposed_emoji,
+        'quantity',proposal.quantity,
+        'unit',proposal.unit,
+        'proposed_unit_price',proposal.proposed_unit_price,
+        'proposed_line_total',proposal.proposed_line_total,
+        'status',proposal.status,
+        'created_at',proposal.created_at,
+        'responded_at',proposal.responded_at
+      ) ORDER BY proposal.created_at DESC)
+      FROM substitution_proposals proposal WHERE proposal.order_id=o.id
+    ), '[]'::json) AS substitutions,
+    (SELECT json_build_object('value',rating.rating,'comment',rating.comment,'updated_at',rating.updated_at)
+     FROM order_ratings rating WHERE rating.order_id=o.id) AS rating,
     COALESCE(json_agg(json_build_object('id',i.id,'product_id',i.product_id,'item_name',i.item_name,'emoji',i.emoji,'quantity',i.quantity,'unit',i.unit,'price',i.price,'line_total',i.line_total,'custom_request',i.custom_request,'price_confirmed',i.price_confirmed)) FILTER (WHERE i.id IS NOT NULL),'[]') AS items
     FROM orders o LEFT JOIN order_items i ON i.order_id=o.id ${where}
     GROUP BY o.id ORDER BY o.created_at DESC`, params)
@@ -725,7 +824,7 @@ router.delete('/orders/:id', requireAuth, async (req, res) => {
       return res.status(404).json({ error: 'Order not found.' })
     }
 
-    let canHideFromHistory = order.status === 'collected' || order.status === 'rejected'
+    let canHideFromHistory = order.status === 'collected' || order.status === 'rejected' || order.status === 'cancelled'
     if (scope === 'shopkeeper' && order.status === 'ready') {
       const readyMessages = await client.query(
         `SELECT MAX(created_at) AS ready_at
@@ -751,8 +850,8 @@ router.delete('/orders/:id', requireAuth, async (req, res) => {
     if (!canHideFromHistory) {
       await client.query('ROLLBACK')
       const error = scope === 'shopkeeper'
-        ? 'Declined and collected orders can be removed from the admin list. Ready orders can be removed after 24 hours.'
-        : 'Declined and collected orders can be removed from your history. Ready orders can be removed after the shopkeeper removes them from their active list.'
+        ? 'Declined, cancelled, and collected orders can be removed from the admin list. Ready orders can be removed after 24 hours.'
+        : 'Declined, cancelled, and collected orders can be removed from your history. Ready orders can be removed after the shopkeeper removes them from their active list.'
       return res.status(409).json({ error })
     }
 
@@ -866,6 +965,134 @@ router.post('/orders', requireAuth, orderIpLimiter, orderCustomerLimiter, async 
     throw error
   } finally { client.release() }
 })
+router.put('/orders/:id', requireAuth, orderMutationLimiter, async (req, res) => {
+  const items = req.body?.items
+  if (!Array.isArray(items) || items.length < 1 || items.length > 50) return res.status(400).json({ error: 'An edited order must contain between 1 and 50 items.' })
+  const acceptedPriceChanges = new Map()
+  for (const change of Array.isArray(req.body.acceptedPriceChanges) ? req.body.acceptedPriceChanges : []) {
+    if (change && change.product_id != null && Number.isFinite(Number(change.price))) acceptedPriceChanges.set(String(change.product_id), roundMoney(Number(change.price)))
+  }
+  const client = await pool.connect()
+  let notifyShopkeepers = false
+  let orderNumber = null
+  try {
+    await client.query('BEGIN')
+    const found = await client.query('SELECT * FROM orders WHERE id=$1 AND customer_id=$2 FOR UPDATE', [req.params.id, req.session.user.id])
+    const order = found.rows[0]
+    if (!order) throw new ApiError(404, 'Order not found.')
+    if (order.status !== 'pending' || order.stock_deducted) throw new ApiError(409, 'Only orders that are still waiting for shopkeeper action can be edited.')
+    const pendingProposal = await client.query("SELECT 1 FROM substitution_proposals WHERE order_id=$1 AND status='pending' LIMIT 1", [order.id])
+    if (pendingProposal.rows[0]) throw new ApiError(409, 'Wait until the shopkeeper’s substitution request is answered before editing this order.')
+
+    const existingItemsResult = await client.query('SELECT * FROM order_items WHERE order_id=$1 FOR UPDATE', [order.id])
+    const existingCustomItems = new Map(existingItemsResult.rows.filter((row) => row.custom_request).map((row) => [row.id, row]))
+    const seenProductIds = new Set()
+    const productIds = []
+    for (const item of items) {
+      if (item?.custom) continue
+      const productId = String(item?.product_id || '')
+      const quantity = Number(item?.quantity)
+      if (!PRODUCT_ID_PATTERN.test(productId) || !Number.isFinite(quantity) || quantity <= 0 || quantity > 1000) throw new ApiError(400, 'An edited catalogue item or quantity is invalid.')
+      if (seenProductIds.has(productId)) throw new ApiError(400, 'Each catalogue item should appear only once in the edited order.')
+      seenProductIds.add(productId)
+      productIds.push(productId)
+    }
+    const productsResult = productIds.length
+      ? await client.query("SELECT id,name,emoji,unit,price,stock FROM products WHERE id=ANY($1::uuid[]) AND active=true AND (expires_on IS NULL OR expires_on >= (now() AT TIME ZONE 'Asia/Kolkata')::date) ORDER BY id FOR UPDATE", [productIds])
+      : { rows: [] }
+    const productById = new Map(productsResult.rows.map((row) => [row.id, row]))
+    const priceChanges = []
+    const normalized = []
+    let subtotal = 0
+    for (const item of items) {
+      const quantity = Number(item.quantity)
+      if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 1000) throw new ApiError(400, 'Every edited item needs a valid quantity.')
+      if (item.custom) {
+        const name = String(item.name || '').trim()
+        const unit = String(item.unit || '')
+        if (!name || name.length > 120 || !['kg','piece','pack','litre'].includes(unit)) throw new ApiError(400, 'An unlisted request has an invalid name or unit.')
+        const existing = item.order_item_id ? existingCustomItems.get(String(item.order_item_id)) : null
+        if (item.order_item_id && !existing) throw new ApiError(400, 'An unlisted request no longer belongs to this order.')
+        const price = existing?.price_confirmed ? Number(existing.price) : null
+        const lineTotal = price == null ? null : roundMoney(price * quantity)
+        if (lineTotal != null) subtotal += lineTotal
+        normalized.push({ productId: null, name, emoji: '📝', quantity, unit, price, lineTotal, custom: true, priceConfirmed: price != null })
+        continue
+      }
+      const product = productById.get(String(item.product_id))
+      if (!product) throw new ApiError(409, 'A selected item is no longer available. Remove it or choose another item.')
+      if (Number(product.stock) < quantity) throw new ApiError(409, product.name + ' is not available in that quantity. Reduce it and try again.')
+      const currentPrice = roundMoney(Number(product.price))
+      const submittedPrice = Number(item.price)
+      if ((!Number.isFinite(submittedPrice) || roundMoney(submittedPrice) !== currentPrice) && acceptedPriceChanges.get(String(product.id)) !== currentPrice) {
+        priceChanges.push({ product_id: product.id, name: product.name, unit: product.unit, old_price: Number.isFinite(submittedPrice) ? roundMoney(submittedPrice) : null, new_price: currentPrice })
+      }
+      const lineTotal = roundMoney(currentPrice * quantity)
+      subtotal += lineTotal
+      normalized.push({ productId: product.id, name: product.name, emoji: product.emoji, quantity, unit: product.unit, price: currentPrice, lineTotal, custom: false, priceConfirmed: true })
+    }
+    if (priceChanges.length) {
+      await client.query('ROLLBACK')
+      return res.status(409).json({ error: 'Catalogue prices changed. Review the current prices before saving your edits.', priceChanges })
+    }
+    subtotal = roundMoney(subtotal)
+    if (subtotal < 100) throw new ApiError(400, 'The confirmed item subtotal must be at least ₹100.')
+    const discountAmount = roundMoney(Number(order.discount_amount || 0))
+    const total = roundMoney(subtotal - discountAmount)
+    if (total < 100) throw new ApiError(400, 'The existing offer would bring this edited order below ₹100. Add more items before saving.')
+
+    await client.query('DELETE FROM order_items WHERE order_id=$1', [order.id])
+    for (const item of normalized) {
+      await client.query('INSERT INTO order_items(order_id,product_id,item_name,emoji,quantity,unit,price,line_total,custom_request,price_confirmed) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [order.id, item.productId, item.name, item.emoji || '🛍️', item.quantity, item.unit, item.price, item.lineTotal, item.custom, item.priceConfirmed])
+    }
+    await client.query('UPDATE orders SET subtotal=$1,total=$2,updated_at=now() WHERE id=$3', [subtotal, total, order.id])
+    await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [order.customer_id, order.id, 'You updated pending order MK-' + String(order.order_number).padStart(6, '0') + '. The shopkeeper will see your latest item list.'])
+    await client.query('COMMIT')
+    orderNumber = order.order_number
+    notifyShopkeepers = true
+    if (notifyShopkeepers) schedulePushNotification(() => sendPushToShopkeepers({
+      title: 'Pending order edited',
+      body: 'MK-' + String(orderNumber).padStart(6, '0') + ' has an updated item list.',
+      url: '/shopkeeper',
+      tag: 'order-' + order.id + '-edited',
+    }))
+    res.json({ id: order.id, order_number: order.order_number, subtotal, discount_amount: discountAmount, total, updated: true })
+  } catch (error) {
+    await client.query('ROLLBACK')
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    if (error.code === '42P01') return res.status(503).json({ error: 'Apply server/sql/migrations/20261130_customer_experience_features.sql before using these customer order features.' })
+    throw error
+  } finally { client.release() }
+})
+router.post('/orders/:id/cancel', requireAuth, orderMutationLimiter, async (req, res) => {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const found = await client.query('SELECT * FROM orders WHERE id=$1 AND customer_id=$2 FOR UPDATE', [req.params.id, req.session.user.id])
+    const order = found.rows[0]
+    if (!order) throw new ApiError(404, 'Order not found.')
+    if (order.status !== 'pending') throw new ApiError(409, 'You can cancel only an order that is still waiting for shopkeeper action.')
+    if (order.stock_deducted) {
+      const items = await client.query('SELECT product_id,SUM(quantity)::numeric AS quantity FROM order_items WHERE order_id=$1 AND custom_request=false AND product_id IS NOT NULL GROUP BY product_id', [order.id])
+      for (const item of items.rows) await client.query('UPDATE products SET stock=stock+$1,updated_at=now() WHERE id=$2', [item.quantity, item.product_id])
+    }
+    await client.query("UPDATE orders SET status='cancelled',stock_deducted=false,updated_at=now() WHERE id=$1", [order.id])
+    await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [order.customer_id, order.id, 'Order MK-' + String(order.order_number).padStart(6, '0') + ' was cancelled by you.'])
+    await client.query('COMMIT')
+    schedulePushNotification(() => sendPushToShopkeepers({
+      title: 'Customer cancelled an order',
+      body: 'MK-' + String(order.order_number).padStart(6, '0') + ' is no longer active.',
+      url: '/shopkeeper',
+      tag: 'order-' + order.id + '-cancelled',
+    }))
+    res.json({ id: order.id, status: 'cancelled' })
+  } catch (error) {
+    await client.query('ROLLBACK')
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    if (error.code === '23514') return res.status(503).json({ error: 'Apply the order status update in server/sql/migrations/20261130_customer_experience_features.sql before cancelling orders.' })
+    throw error
+  } finally { client.release() }
+})
 router.post('/orders/:id/collect', requireAuth, requireShopkeeper, pickupPinLimiter, pickupPinOrderLimiter, async (req, res) => {
   const pickupPin = String(req.body.pickupPin || '')
   if (!/^\d{4}$/.test(pickupPin)) return res.status(400).json({ error: 'Enter the customer’s 4-digit pickup PIN.' })
@@ -904,6 +1131,10 @@ router.patch('/orders/:id/status', requireAuth, requireShopkeeper, async (req, r
     const allowed = { pending: ['preparing','rejected'], preparing: ['ready'], ready: [] }
     if (next === 'collected') throw new ApiError(400, 'Verify the customer’s 4-digit pickup PIN to complete collection.')
     if (!(allowed[order.status] || []).includes(next)) throw new ApiError(400, 'Invalid order status transition.')
+    if (next === 'ready') {
+      const pendingSubstitution = await client.query("SELECT 1 FROM substitution_proposals WHERE order_id=$1 AND status='pending' LIMIT 1", [order.id])
+      if (pendingSubstitution.rows[0]) throw new ApiError(409, 'Wait for the customer to respond to the substitution request before marking this order ready.')
+    }
     if (next === 'preparing' && !order.stock_deducted) {
       const items = await client.query(
         'SELECT product_id,SUM(quantity)::numeric AS quantity FROM order_items WHERE order_id=$1 AND custom_request=false AND product_id IS NOT NULL GROUP BY product_id ORDER BY product_id',
@@ -972,6 +1203,150 @@ router.patch('/order-items/:id/price', requireAuth, requireShopkeeper, async (re
   } catch (error) {
     await client.query('ROLLBACK')
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    throw error
+  } finally { client.release() }
+})
+
+router.post('/orders/:id/substitutions', requireAuth, requireShopkeeper, substitutionLimiter, async (req, res) => {
+  const orderItemId = String(req.body.orderItemId || '')
+  const productId = String(req.body.productId || '')
+  if (!PRODUCT_ID_PATTERN.test(orderItemId) || !PRODUCT_ID_PATTERN.test(productId) || !PRODUCT_ID_PATTERN.test(req.params.id)) return res.status(400).json({ error: 'Choose a valid order item and replacement product.' })
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const found = await client.query(
+      `SELECT o.id AS order_id,o.order_number,o.customer_id,o.status,
+              i.id AS item_id,i.product_id AS original_product_id,i.item_name AS original_name,
+              i.quantity,i.unit,i.price,i.custom_request
+       FROM orders o JOIN order_items i ON i.order_id=o.id
+       WHERE o.id=$1 AND i.id=$2 FOR UPDATE OF o,i`,
+      [req.params.id, orderItemId],
+    )
+    const item = found.rows[0]
+    if (!item) throw new ApiError(404, 'Order item not found.')
+    if (!['pending','preparing'].includes(item.status)) throw new ApiError(409, 'Substitutions can be offered only before an order is ready.')
+    if (item.custom_request || !item.original_product_id || item.price == null) throw new ApiError(400, 'Only priced catalogue items can have a substitution.')
+    if (item.original_product_id === productId) throw new ApiError(400, 'Choose a different catalogue item as the replacement.')
+    const replacementResult = await client.query("SELECT id,name,emoji,unit,price,stock FROM products WHERE id=$1 AND active=true AND (expires_on IS NULL OR expires_on >= (now() AT TIME ZONE 'Asia/Kolkata')::date) FOR UPDATE", [productId])
+    const replacement = replacementResult.rows[0]
+    if (!replacement) throw new ApiError(404, 'Replacement item is no longer in the catalogue.')
+    if (replacement.unit !== item.unit) throw new ApiError(400, 'Choose a replacement sold in the same unit as the original item.')
+    const existingDemand = item.status === 'pending'
+      ? await client.query('SELECT COALESCE(SUM(quantity),0)::numeric AS quantity FROM order_items WHERE order_id=$1 AND product_id=$2 AND id<>$3', [item.order_id, productId, item.item_id])
+      : { rows: [{ quantity: 0 }] }
+    if (Number(replacement.stock) < Number(item.quantity) + Number(existingDemand.rows[0].quantity)) throw new ApiError(409, 'There is not enough stock of ' + replacement.name + ' for this substitution.')
+    const pending = await client.query("SELECT 1 FROM substitution_proposals WHERE order_item_id=$1 AND status='pending' LIMIT 1", [item.item_id])
+    if (pending.rows[0]) throw new ApiError(409, 'This item already has a substitution waiting for the customer.')
+    const lineTotal = roundMoney(Number(replacement.price) * Number(item.quantity))
+    const { rows } = await client.query(
+      `INSERT INTO substitution_proposals(order_id,order_item_id,customer_id,proposed_product_id,original_name,original_unit_price,proposed_name,proposed_emoji,quantity,unit,proposed_unit_price,proposed_line_total)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       RETURNING id,status,created_at`,
+      [item.order_id, item.item_id, item.customer_id, replacement.id, item.original_name, Number(item.price), replacement.name, replacement.emoji || '🛍️', item.quantity, item.unit, replacement.price, lineTotal],
+    )
+    const body = 'The shop suggested replacing ' + item.original_name + ' with ' + replacement.name + ' at ₹' + Number(replacement.price).toFixed(2) + ' per ' + item.unit + '. Please review it in My Orders.'
+    await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [item.customer_id, item.order_id, body])
+    await client.query('COMMIT')
+    schedulePushNotification(() => sendPushNotification([item.customer_id], {
+      title: 'Substitution approval needed',
+      body: 'The shop suggested ' + replacement.name + ' for order MK-' + String(item.order_number).padStart(6, '0') + '.',
+      url: '/orders',
+      tag: 'substitution-' + rows[0].id,
+    }))
+    res.status(201).json({ id: rows[0].id, status: rows[0].status, created_at: rows[0].created_at })
+  } catch (error) {
+    await client.query('ROLLBACK')
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    if (error.code === '23505') return res.status(409).json({ error: 'This item already has a substitution waiting for the customer.' })
+    if (error.code === '42P01') return res.status(503).json({ error: 'Apply server/sql/migrations/20261130_customer_experience_features.sql before using substitutions.' })
+    throw error
+  } finally { client.release() }
+})
+
+router.patch('/substitutions/:id', requireAuth, substitutionLimiter, async (req, res) => {
+  const response = String(req.body.response || '')
+  if (!['accepted','declined'].includes(response) || !PRODUCT_ID_PATTERN.test(req.params.id)) return res.status(400).json({ error: 'Choose whether to accept or decline this substitution.' })
+  const client = await pool.connect()
+  let notification = null
+  try {
+    await client.query('BEGIN')
+    const proposalResult = await client.query('SELECT * FROM substitution_proposals WHERE id=$1 FOR UPDATE', [req.params.id])
+    const proposal = proposalResult.rows[0]
+    if (!proposal || proposal.customer_id !== req.session.user.id) throw new ApiError(404, 'Substitution request not found.')
+    if (proposal.status !== 'pending') throw new ApiError(409, 'This substitution has already been answered.')
+    const orderResult = await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE', [proposal.order_id])
+    const order = orderResult.rows[0]
+    if (!order || !['pending','preparing'].includes(order.status)) throw new ApiError(409, 'This order is no longer accepting substitution responses.')
+    const itemResult = await client.query('SELECT * FROM order_items WHERE id=$1 AND order_id=$2 FOR UPDATE', [proposal.order_item_id, proposal.order_id])
+    const item = itemResult.rows[0]
+    if (!item) throw new ApiError(409, 'The original order item has changed. Contact the shopkeeper for help.')
+    if (response === 'accepted') {
+      const ids = [...new Set([item.product_id, proposal.proposed_product_id])].sort()
+      const lockedProducts = await client.query("SELECT id,stock,unit FROM products WHERE id=ANY($1::uuid[]) AND active=true AND (expires_on IS NULL OR expires_on >= (now() AT TIME ZONE 'Asia/Kolkata')::date) ORDER BY id FOR UPDATE", [ids])
+      const stockById = new Map(lockedProducts.rows.map((row) => [row.id, row]))
+      const replacement = stockById.get(proposal.proposed_product_id)
+      if (!replacement || replacement.unit !== item.unit) throw new ApiError(409, 'The suggested replacement is no longer available in the right selling unit.')
+      const existingDemand = order.status === 'pending'
+        ? await client.query('SELECT COALESCE(SUM(quantity),0)::numeric AS quantity FROM order_items WHERE order_id=$1 AND product_id=$2 AND id<>$3', [order.id, proposal.proposed_product_id, item.id])
+        : { rows: [{ quantity: 0 }] }
+      if (Number(replacement.stock) < Number(item.quantity) + Number(existingDemand.rows[0].quantity)) throw new ApiError(409, 'The suggested replacement no longer has enough stock. Ask the shopkeeper to suggest another item.')
+      const nextSubtotal = roundMoney(Number(order.subtotal || 0) - Number(item.line_total || 0) + Number(proposal.proposed_line_total))
+      const nextTotal = roundMoney(nextSubtotal - Number(order.discount_amount || 0))
+      if (nextTotal < 100) throw new ApiError(409, 'Approving this replacement would bring the order below the ₹100 minimum. Contact the shopkeeper to adjust the order.')
+      if (order.stock_deducted) {
+        await client.query('UPDATE products SET stock=stock+$1,updated_at=now() WHERE id=$2', [item.quantity, item.product_id])
+        const reserved = await client.query('UPDATE products SET stock=stock-$1,updated_at=now() WHERE id=$2 AND active=true AND stock >= $1 RETURNING id', [item.quantity, proposal.proposed_product_id])
+        if (!reserved.rows[0]) throw new ApiError(409, 'The suggested replacement no longer has enough stock. Ask the shopkeeper to suggest another item.')
+      }
+      await client.query('UPDATE order_items SET product_id=$1,item_name=$2,emoji=$3,price=$4,line_total=$5,price_confirmed=true WHERE id=$6', [proposal.proposed_product_id, proposal.proposed_name, proposal.proposed_emoji, proposal.proposed_unit_price, proposal.proposed_line_total, item.id])
+      await client.query('UPDATE orders SET subtotal=$1,total=$2,updated_at=now() WHERE id=$3', [nextSubtotal, nextTotal, order.id])
+      notification = { title: 'Substitution approved', body: 'The customer approved ' + proposal.proposed_name + ' for order MK-' + String(order.order_number).padStart(6, '0') + '.', tag: 'substitution-' + proposal.id + '-accepted' }
+    } else {
+      notification = { title: 'Substitution declined', body: 'The customer declined the suggested replacement for order MK-' + String(order.order_number).padStart(6, '0') + '.', tag: 'substitution-' + proposal.id + '-declined' }
+    }
+    await client.query('UPDATE substitution_proposals SET status=$1,responded_at=now() WHERE id=$2', [response, proposal.id])
+    const message = response === 'accepted'
+      ? 'You approved replacing ' + proposal.original_name + ' with ' + proposal.proposed_name + '. Your updated total is ₹' + (roundMoney(Number(order.subtotal || 0) - Number(item.line_total || 0) + Number(proposal.proposed_line_total) - Number(order.discount_amount || 0))).toFixed(2) + '.'
+      : 'You declined the suggested replacement for ' + proposal.original_name + '. The shopkeeper will review the item.'
+    await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [order.customer_id, order.id, message])
+    await client.query('COMMIT')
+    schedulePushNotification(() => sendPushToShopkeepers({ ...notification, url: '/shopkeeper' }))
+    res.json({ id: proposal.id, status: response })
+  } catch (error) {
+    await client.query('ROLLBACK')
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    if (error.code === '42P01') return res.status(503).json({ error: 'Apply server/sql/migrations/20261130_customer_experience_features.sql before using substitutions.' })
+    throw error
+  } finally { client.release() }
+})
+
+router.post('/orders/:id/rating', requireAuth, pickupRatingLimiter, async (req, res) => {
+  const rating = Number(req.body.rating)
+  const comment = String(req.body.comment || '').trim()
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return res.status(400).json({ error: 'Choose a pickup rating from 1 to 5 stars.' })
+  if (comment.length > 500) return res.status(400).json({ error: 'Feedback must be 500 characters or fewer.' })
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const found = await client.query('SELECT id,status,customer_id FROM orders WHERE id=$1 FOR UPDATE', [req.params.id])
+    const order = found.rows[0]
+    if (!order || order.customer_id !== req.session.user.id) throw new ApiError(404, 'Order not found.')
+    if (order.status !== 'collected') throw new ApiError(409, 'You can rate the pickup after the order has been collected.')
+    const { rows } = await client.query(
+      `INSERT INTO order_ratings(order_id,customer_id,rating,comment)
+       VALUES($1,$2,$3,$4)
+       ON CONFLICT(order_id) DO UPDATE SET rating=EXCLUDED.rating,comment=EXCLUDED.comment,updated_at=now()
+       WHERE order_ratings.customer_id=EXCLUDED.customer_id
+       RETURNING order_id,rating,comment,updated_at`,
+      [order.id, order.customer_id, rating, comment],
+    )
+    if (!rows[0]) throw new ApiError(409, 'This rating is linked to a different account.')
+    await client.query('COMMIT')
+    res.json({ orderId: rows[0].order_id, rating: Number(rows[0].rating), comment: rows[0].comment, updatedAt: rows[0].updated_at })
+  } catch (error) {
+    await client.query('ROLLBACK')
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    if (error.code === '42P01') return res.status(503).json({ error: 'Apply server/sql/migrations/20261130_customer_experience_features.sql before rating pickups.' })
     throw error
   } finally { client.release() }
 })
