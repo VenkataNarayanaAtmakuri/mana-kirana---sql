@@ -288,6 +288,19 @@ function AddProductForm({ categories, products = [], onAddProduct }) {
     setError('')
   }
 
+  function handleCatalogueKeyDown(event) {
+    const field = event.target
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || !(field instanceof HTMLInputElement) || field.type === 'date') return
+    if (typeof window === 'undefined' || !window.matchMedia('(max-width: 600px)').matches) return
+
+    // Mobile keyboards can submit the whole form on Next/Done. Keep focus in the catalogue fields.
+    event.preventDefault()
+    const nextFieldName = field.dataset.nextField
+    if (nextFieldName) {
+      event.currentTarget.querySelector(`[name="${nextFieldName}"]`)?.focus()
+    }
+  }
+
   async function submit(event) {
     event.preventDefault()
     const parsedPrice = Number(price)
@@ -307,7 +320,7 @@ function AddProductForm({ categories, products = [], onAddProduct }) {
   }
 
   return (
-    <form className="add-product-form" onSubmit={submit}>
+    <form className="add-product-form" onSubmit={submit} onKeyDown={handleCatalogueKeyDown}>
       <div className="add-product-heading"><div><h3>Add a catalogue item</h3><p>Speak the item name in English and the optional local name in Telugu.</p></div><span className="add-product-icon"><Plus size={18} /></span></div>
       <div className="starter-grocery-panel">
         <strong>Quick-add common groceries</strong>
@@ -316,18 +329,18 @@ function AddProductForm({ categories, products = [], onAddProduct }) {
       </div>
       <div className="add-product-fields">
         <div className="catalogue-voice-field-group">
-          <label className="catalogue-voice-field"><span>Item name <small>English</small></span><div className="inventory-voice-entry"><input value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Moong dal" required /><VoiceDictationButton language="en-IN" onTranscript={setName} label="Speak English" /></div></label>
+          <label className="catalogue-voice-field"><span>Item name <small>English</small></span><div className="inventory-voice-entry"><input name="catalogue-name" data-next-field="catalogue-local" enterKeyHint="next" value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Moong dal" required /><VoiceDictationButton language="en-IN" onTranscript={setName} label="Speak English" /></div></label>
           {nameSuggestions.length > 0 && <div className="catalogue-voice-suggestions"><small>Possible matches · tap to correct</small>{nameSuggestions.map(({ item }) => <button key={item.name} type="button" onClick={() => chooseStarter(item)}>{item.name} <span lang="te">{item.local}</span></button>)}</div>}
         </div>
         <div className="catalogue-voice-field-group">
-          <label className="catalogue-voice-field"><span>Telugu name <small>optional</small></span><div className="inventory-voice-entry"><input value={local} onChange={(event) => setLocal(event.target.value)} placeholder="స్థానిక పేరు" /><VoiceDictationButton language="te-IN" onTranscript={setLocal} label="తెలుగు" /></div></label>
+          <label className="catalogue-voice-field"><span>Telugu name <small>optional</small></span><div className="inventory-voice-entry"><input name="catalogue-local" data-next-field="catalogue-rate" enterKeyHint="next" value={local} onChange={(event) => setLocal(event.target.value)} placeholder="స్థానిక పేరు" /><VoiceDictationButton language="te-IN" onTranscript={setLocal} label="తెలుగు" /></div></label>
           {localSuggestions.length > 0 && <div className="catalogue-voice-suggestions"><small>Possible matches · tap to correct</small>{localSuggestions.map(({ item }) => <button key={item.name} type="button" onClick={() => chooseStarter(item)}>{item.name} <span lang="te">{item.local}</span></button>)}</div>}
         </div>
         <label><span>Category</span><select value={category} onChange={(event) => setCategory(event.target.value)} required><option value="" disabled>Choose a category</option>{categories.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
         <label><span>Sold as</span><select value={unit} onChange={(event) => setUnit(event.target.value)}><option value="kg">Loose · kg</option><option value="pack">Pack</option><option value="dozen">Dozen</option><option value="500 g">500 g pack</option><option value="500 ml">500 ml pack</option><option value="200 g">200 g pack</option><option value="100 g">100 g pack</option></select></label>
-        <label><span>Rate · ₹ / {unit}</span><input type="number" min="1" step="1" inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} placeholder="0" required /></label>
-        <label><span>Opening stock · {unit}</span><input type="number" min="0" step={unit === 'kg' ? '0.01' : '1'} inputMode="decimal" value={stock} onChange={(event) => setStock(event.target.value)} placeholder="0" required /></label>
-        <label><span>Expiry date <small>optional</small></span><input type="date" value={expiresOn} onChange={(event) => setExpiresOn(event.target.value)} /></label>
+        <label><span>Rate · ₹ / {unit}</span><input name="catalogue-rate" data-next-field="catalogue-stock" enterKeyHint="next" type="number" min="1" step="1" inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} placeholder="0" required /></label>
+        <label><span>Opening stock · {unit}</span><input name="catalogue-stock" enterKeyHint="done" type="number" min="0" step={unit === 'kg' ? '0.01' : '1'} inputMode="decimal" value={stock} onChange={(event) => setStock(event.target.value)} placeholder="0" required /></label>
+        <label><span>Expiry date <small>optional</small></span><input name="catalogue-expiry" enterKeyHint="done" type="date" value={expiresOn} onChange={(event) => setExpiresOn(event.target.value)} /></label>
       </div>
       {error && <p className="inventory-error" role="alert">{error}</p>}
       <div className="add-product-actions"><small>Loose item stock can be recorded in 10 g increments.</small><button className="btn primary" type="submit"><Plus size={16} />Add item</button></div>
