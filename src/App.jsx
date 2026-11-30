@@ -25,6 +25,14 @@ import {
   downloadLiveReport,
   fetchRestockSuggestions,
   hideLiveOrder,
+  fetchBackInStockSubscriptions,
+  subscribeToBackInStock,
+  unsubscribeFromBackInStock,
+  cancelLivePendingOrder,
+  editLivePendingOrder,
+  proposeLiveSubstitution,
+  respondLiveSubstitution,
+  rateLivePickup,
   fetchCustomerMessages,
   fetchLiveAlerts,
   fetchPushSettings,
@@ -264,6 +272,14 @@ function App() {
   const [notice, setNotice] = useState('')
   const [customerWelcome, setCustomerWelcome] = useState('')
   const [deletingOrderId, setDeletingOrderId] = useState('')
+  const [stockAlertProductIds, setStockAlertProductIds] = useState(() => new Set())
+  const [stockAlertBusyProductId, setStockAlertBusyProductId] = useState('')
+  const [editingOrderId, setEditingOrderId] = useState('')
+  const [editingOrderLabel, setEditingOrderLabel] = useState('')
+  const [editingDiscountAmount, setEditingDiscountAmount] = useState(0)
+  const [editingOfferCode, setEditingOfferCode] = useState('')
+  const [substitutionBusyId, setSubstitutionBusyId] = useState('')
+  const [ratingBusyId, setRatingBusyId] = useState('')
   const [demoHiddenOrders, setDemoHiddenOrders] = useState(readDemoHiddenOrders)
   const [notificationsEnabled, setNotificationsEnabled] = useState(false)
   const [pushConfigured, setPushConfigured] = useState(false)
@@ -540,6 +556,18 @@ function App() {
   }, [authUser?.id, profile?.role])
 
   useEffect(() => {
+    let active = true
+    if (!supabaseConfigured || !authUser || !profile?.role) {
+      setStockAlertProductIds(new Set())
+      return () => { active = false }
+    }
+    fetchBackInStockSubscriptions()
+      .then((productIds) => { if (active) setStockAlertProductIds(new Set(productIds)) })
+      .catch((error) => { if (active && error.status !== 503) setLiveError('Could not load back-in-stock alerts: ' + error.message) })
+    return () => { active = false }
+  }, [authUser?.id, profile?.role])
+
+  useEffect(() => {
     if (!supabaseConfigured || !authUser || !profile?.role) return undefined
     let active = true
     let baseline = null
@@ -723,7 +751,8 @@ function App() {
   const pendingCount = pendingCountOrders.filter((order) => order.status === 'pending').length
   const cartTotal = Math.round(cartItems.reduce((total, item) => total + item.price * item.quantity, 0) * 100) / 100
   const couponDiscount = coupon && cartTotal >= coupon.minimumOrder ? Math.round(cartTotal * coupon.discountPercent) / 100 : 0
-  const discountedTotal = Math.round((cartTotal - couponDiscount) * 100) / 100
+  const activeDiscountAmount = editingOrderId ? editingDiscountAmount : couponDiscount
+  const discountedTotal = Math.max(0, Math.round((cartTotal - activeDiscountAmount) * 100) / 100)
   const successOrderSource = supabaseConfigured && profile?.role === 'shopkeeper' && view !== 'dashboard' ? customerOrders : orders
   const successOrder = successOrderId ? successOrderSource.find((order) => order.id === successOrderId) || (successOrderSnapshot?.id === successOrderId ? successOrderSnapshot : null) : null
   const visibleProducts = useMemo(() => products.filter((product) => {
@@ -1008,6 +1037,128 @@ function App() {
     return true
   }
 
+  async function toggleBackInStockAlert(productId) {
+    if (!supabaseConfigured) return
+    if (!authUser) {
+      setAuthDialogRole('customer')
+      setShowAuthDialog(true)
+      setNotice('Sign in to get a back-in-stock alert.')
+      return
+    }
+    if (stockAlertBusyProductId) return
+    setStockAlertBusyProductId(productId)
+    try {
+      if (stockAlertProductIds.has(productId)) {
+        await unsubscribeFromBackInStock(productId)
+        setStockAlertProductIds((current) => { const next = new Set(current); next.delete(productId); return next })
+        setNotice('Back-in-stock alert removed.')
+      } else {
+        await subscribeToBackInStock(productId)
+        setStockAlertProductIds((current) => new Set([...current, productId]))
+        setNotice('We’ll let you know when this item is back in stock.')
+      }
+    } catch (error) {
+      if (error.status === 409) {
+        await refreshLiveCatalog().catch(() => {})
+        setNotice(error.message)
+      } else {
+        setLiveError(error.message)
+        setNotice('Could not update the stock alert: ' + error.message)
+      }
+    } finally { setStockAlertBusyProductId('') }
+  }
+
+  function beginEditPendingOrder(order) {
+    if (!order || order.status !== 'pending' || !order.dbId) return
+    if (itemCount > 0 && !window.confirm('Replace your current basket with the items from ' + order.id + ' so you can edit that order?')) return
+    const nextCart = {}
+    const nextCustomItems = []
+    let unavailableCount = 0
+    for (const item of order.items || []) {
+      if (item.custom) {
+        nextCustomItems.push({ id: item.id, orderItemId: item.id, name: item.name, quantity: item.quantity, unit: item.unit, price: item.price, priced: item.priced })
+      } else if (item.productId && products.some((product) => product.id === item.productId)) {
+        nextCart[item.productId] = (Number(nextCart[item.productId]) || 0) + Number(item.quantity || 0)
+      } else unavailableCount += 1
+    }
+    setCart(nextCart)
+    setCustomItems(nextCustomItems)
+    removeCoupon()
+    setEditingOrderId(order.dbId)
+    setEditingOrderLabel(order.id)
+    setEditingDiscountAmount(Number(order.discountAmount) || 0)
+    setEditingOfferCode(order.offerCode || '')
+    setSuccessOrderId('')
+    setMobileCartOpen(true)
+    selectView('shop')
+    setNotice(unavailableCount ? unavailableCount + ' unavailable item' + (unavailableCount === 1 ? ' was' : 's were') + ' omitted from the edit basket. Review carefully before saving.' : 'Edit the items for ' + order.id + ', then save the updated order.')
+    window.setTimeout(() => document.querySelector('.cart-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+  }
+
+  function stopEditingOrder() {
+    setEditingOrderId('')
+    setEditingOrderLabel('')
+    setEditingDiscountAmount(0)
+    setEditingOfferCode('')
+    setCart({})
+    setCustomItems([])
+    setMobileCartOpen(false)
+    selectView('orders')
+  }
+
+  async function cancelPendingOrder(order) {
+    if (!order || order.status !== 'pending' || deletingOrderId) return
+    if (!window.confirm('Cancel pending order ' + order.id + '? The shopkeeper will be notified.')) return
+    setDeletingOrderId(order.id)
+    try {
+      await cancelLivePendingOrder(order.dbId)
+      await Promise.all([refreshLiveAccount(), refreshLiveCatalog()])
+      setNotice('Order ' + order.id + ' cancelled.')
+    } catch (error) {
+      setLiveError(error.message)
+      setNotice('Could not cancel the order: ' + error.message)
+    } finally { setDeletingOrderId('') }
+  }
+
+  async function sendSubstitutionProposal(orderId, orderItemId, productId) {
+    if (substitutionBusyId) return
+    setSubstitutionBusyId(orderItemId)
+    try {
+      await proposeLiveSubstitution(orderId, orderItemId, productId)
+      await refreshLiveAccount()
+      setNotice('Substitution sent to the customer for approval.')
+    } catch (error) {
+      setLiveError(error.message)
+      setNotice('Could not suggest a substitution: ' + error.message)
+    } finally { setSubstitutionBusyId('') }
+  }
+
+  async function answerSubstitution(proposalId, response) {
+    if (substitutionBusyId) return
+    setSubstitutionBusyId(proposalId)
+    try {
+      await respondLiveSubstitution(proposalId, response)
+      await Promise.all([refreshLiveAccount(), refreshLiveCatalog()])
+      setNotice(response === 'accepted' ? 'Substitution approved. The order total and stock are updated.' : 'Substitution declined. The shopkeeper will review the item.')
+    } catch (error) {
+      setLiveError(error.message)
+      setNotice('Could not save your substitution choice: ' + error.message)
+    } finally { setSubstitutionBusyId('') }
+  }
+
+  async function savePickupRating(orderId, rating, comment) {
+    if (ratingBusyId) return
+    setRatingBusyId(orderId)
+    try {
+      await rateLivePickup(orderId, rating, comment)
+      await refreshLiveAccount()
+      setNotice('Thanks for rating your pickup experience.')
+    } catch (error) {
+      setLiveError(error.message)
+      setNotice('Could not save your rating: ' + error.message)
+    } finally { setRatingBusyId('') }
+  }
+
   async function addCategory(value) {
     const name = value.trim()
     if (!name) return false
@@ -1126,6 +1277,10 @@ function App() {
       setNotice('The confirmed item subtotal must be at least ₹100. Unpriced requests do not count toward the minimum.')
       return
     }
+    if (editingOrderId && discountedTotal < MINIMUM_ORDER_VALUE) {
+      setNotice('Add more items so the existing offer still leaves at least ₹100 to pay at pickup.')
+      return
+    }
     if (coupon && discountedTotal < MINIMUM_ORDER_VALUE) {
       setNotice('Add more items so the order remains at least ₹100 after the offer.')
       return
@@ -1167,17 +1322,20 @@ function App() {
           offerCode: coupon?.code || '',
           items: [
             ...cartItems.map((item) => ({ product_id: item.id, name: item.name, emoji: item.emoji, quantity: item.quantity, unit: item.unit, price: item.price, line_total: Math.round(item.price * item.quantity * 100) / 100, custom: false, price_confirmed: true })),
-            ...customItems.map((item) => ({ product_id: null, name: item.name, emoji: '📝', quantity: item.quantity, unit: item.unit, price: null, line_total: null, custom: true, price_confirmed: false })),
+            ...customItems.map((item) => ({ product_id: null, order_item_id: item.orderItemId || null, name: item.name, emoji: '📝', quantity: item.quantity, unit: item.unit, price: null, line_total: null, custom: true, price_confirmed: false })),
           ],
         }
         const acceptedPriceChanges = new Map()
         let result
         while (!result) {
           try {
-            result = await placeLiveOrder({
+            const requestDetails = {
               ...orderDetails,
               acceptedPriceChanges: Array.from(acceptedPriceChanges, ([product_id, price]) => ({ product_id, price })),
-            })
+            }
+            result = editingOrderId
+              ? await editLivePendingOrder(editingOrderId, requestDetails)
+              : await placeLiveOrder(requestDetails)
           } catch (error) {
             const changes = error.payload?.priceChanges
             if (error.status !== 409 || !Array.isArray(changes) || !changes.length) throw error
@@ -1185,7 +1343,7 @@ function App() {
               const previous = change.old_price == null ? 'price unavailable' : formatMoney(change.old_price)
               return '• ' + change.name + ': ' + previous + ' → ' + formatMoney(change.new_price) + ' per ' + change.unit
             }).join('\n')
-            const confirmed = window.confirm('Some catalogue prices changed since you added these items:\n\n' + details + '\n\nPlace the order using these current prices?')
+            const confirmed = window.confirm('Some catalogue prices changed since you added these items:\n\n' + details + '\n\n' + (editingOrderId ? 'Save the updated order' : 'Place the order') + ' using these current prices?')
             if (!confirmed) {
               await refreshLiveCatalog().catch(() => {})
               setNotice('Price changes were not accepted. Review the refreshed basket before ordering.')
@@ -1194,16 +1352,22 @@ function App() {
             for (const change of changes) acceptedPriceChanges.set(String(change.product_id), Number(change.new_price))
           }
         }
+        const wasEditing = Boolean(editingOrderId)
+        const editedLabel = editingOrderLabel
         const id = 'MK-' + String(result.order_number).padStart(6, '0')
-        setSuccessOrderSnapshot({ id, estimatedReadyAt: result.estimated_ready_at, status: 'pending', pickupPin: result.pickup_pin, total: Number(result.total), subtotal: Number(result.subtotal), discountAmount: Number(result.discount_amount || 0) })
+        if (!wasEditing) setSuccessOrderSnapshot({ id, estimatedReadyAt: result.estimated_ready_at, status: 'pending', pickupPin: result.pickup_pin, total: Number(result.total), subtotal: Number(result.subtotal), discountAmount: Number(result.discount_amount || 0) })
         setCart({})
         setCustomItems([])
         setAlternatePickupPhone('')
         removeCoupon()
-        setSuccessOrderId(id)
+        setEditingOrderId('')
+        setEditingOrderLabel('')
+        setEditingDiscountAmount(0)
+        setEditingOfferCode('')
+        setSuccessOrderId(wasEditing ? '' : id)
         setMobileCartOpen(false)
         await Promise.all([refreshLiveCatalog(), refreshLiveAccount()])
-        setNotice('Order ' + id + ' placed. Your account will show preparation updates.')
+        setNotice(wasEditing ? 'Order ' + editedLabel + ' updated. The shopkeeper can now review the new item list.' : 'Order ' + id + ' placed. Your account will show preparation updates.')
       } catch (error) {
         setLiveError(error.message)
         setNotice('Order not placed: ' + error.message)
@@ -1296,12 +1460,15 @@ function App() {
       && existingOrder?.status === 'ready'
       && existingOrder?.shopkeeperRemoved
     const declinedOrder = existingOrder?.status === 'rejected'
-    const canDelete = declinedOrder || existingOrder?.status === 'collected' || shopkeeperReadyExpired || customerReleasedOrder
+    const cancelledOrder = existingOrder?.status === 'cancelled'
+    const canDelete = declinedOrder || cancelledOrder || existingOrder?.status === 'collected' || shopkeeperReadyExpired || customerReleasedOrder
     if (!existingOrder || !canDelete || deletingOrderId || !['customer', 'shopkeeper'].includes(actorRole)) return
 
     const otherSide = actorRole === 'customer' ? 'shopkeeper' : 'customer'
     const confirmation = declinedOrder
       ? 'Remove declined order ' + id + ' from your ' + actorRole + ' history? It will remain visible in the ' + otherSide + ' history. The order and its item details will not be deleted.'
+      : cancelledOrder
+        ? 'Remove cancelled order ' + id + ' from your ' + actorRole + ' history? It will remain visible in the ' + otherSide + ' history. The order and its item details will not be deleted.'
       : shopkeeperReadyExpired
         ? 'Remove uncollected order ' + id + ' from the shopkeeper admin list? It has been ready for over 24 hours. The customer can then remove it from their own history. The order record and item details remain stored.'
         : customerReleasedOrder
@@ -1385,9 +1552,11 @@ function App() {
       items: cartItems,
       customItems,
       total: cartTotal,
-      discountAmount: couponDiscount,
+      discountAmount: activeDiscountAmount,
       discountedTotal,
       coupon,
+      editOrderLabel: editingOrderLabel,
+      editOfferCode: editingOfferCode,
       couponCode,
       couponError,
       couponBusy,
@@ -1407,6 +1576,7 @@ function App() {
       alternatePickupPhone,
       onAlternatePickupPhoneChange: setAlternatePickupPhone,
       onSubmit: submitOrder,
+      onCancelEdit: stopEditingOrder,
       channelLabel: orderChannelLabel(channel),
       successOrderId,
       successOrder,
@@ -1437,7 +1607,7 @@ function App() {
           profileLoading
             ? <section className="access-gate"><h2>Checking account access…</h2><p>Please wait while the selected profile loads.</p></section>
             : !supabaseConfigured || profile?.role === 'shopkeeper'
-              ? <Dashboard orders={visibleOrders} products={products} categories={categories} onAddCategory={addCategory} onRemoveCategory={removeCategory} onUpdateOrder={updateOrder} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onSetRequestedItemRate={setRequestedItemRate} onResetSamples={resetSamples} onSaveProduct={saveProduct} onUploadProductImage={uploadProductImage} onRemoveProductImage={removeProductImage} onAddProduct={addProduct} onRemoveProduct={removeProduct} liveMode={supabaseConfigured} realtimeConnected={realtimeConnected} shopkeeperName={profile?.full_name || (supabaseConfigured ? 'Shopkeeper' : 'Ramesh')} notificationEnabled={notificationsEnabled} notificationPermission={notificationPermission} pushConfigured={pushConfigured} onToggleNotifications={toggleOrderNotifications} onLoadDailySales={fetchDailySales} onLoadRestock={fetchRestockSuggestions} offers={offers} storeStatus={storeStatus} onCreateOffer={createOffer} onToggleOffer={toggleOffer} onDeleteOffer={deleteOffer} onSaveStoreSettings={saveStoreSettings} onSaveStoreContact={saveStoreContact} onExportReport={exportReport} />
+              ? <Dashboard orders={visibleOrders} products={products} categories={categories} onAddCategory={addCategory} onRemoveCategory={removeCategory} onUpdateOrder={updateOrder} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onSetRequestedItemRate={setRequestedItemRate} onProposeSubstitution={sendSubstitutionProposal} substitutionBusyId={substitutionBusyId} onResetSamples={resetSamples} onSaveProduct={saveProduct} onUploadProductImage={uploadProductImage} onRemoveProductImage={removeProductImage} onAddProduct={addProduct} onRemoveProduct={removeProduct} liveMode={supabaseConfigured} realtimeConnected={realtimeConnected} shopkeeperName={profile?.full_name || (supabaseConfigured ? 'Shopkeeper' : 'Ramesh')} notificationEnabled={notificationsEnabled} notificationPermission={notificationPermission} pushConfigured={pushConfigured} onToggleNotifications={toggleOrderNotifications} onLoadDailySales={fetchDailySales} onLoadRestock={fetchRestockSuggestions} offers={offers} storeStatus={storeStatus} onCreateOffer={createOffer} onToggleOffer={toggleOffer} onDeleteOffer={deleteOffer} onSaveStoreSettings={saveStoreSettings} onSaveStoreContact={saveStoreContact} onExportReport={exportReport} />
              : <section className="access-gate">
                <h1>Shopkeeper access</h1>
                <p>{!authUser
@@ -1462,7 +1632,7 @@ function App() {
               <p className="muted">Review orders placed from this account. Delete buttons are available for collected orders.</p>
             </div>
             {profileLoading ? <div className="empty-results"><strong>Loading your orders…</strong></div> : (profile?.role === 'customer' || profile?.role === 'shopkeeper')
-              ? <CustomerOrderHistory orders={visibleOrders} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onReorderOrder={reorderCollectedOrder} />
+              ? <CustomerOrderHistory orders={visibleOrders} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onReorderOrder={reorderCollectedOrder} onEditOrder={beginEditPendingOrder} onCancelOrder={cancelPendingOrder} onRespondSubstitution={answerSubstitution} substitutionBusyId={substitutionBusyId} onSaveRating={savePickupRating} ratingBusyId={ratingBusyId} liveMode={supabaseConfigured} />
               : <section className="access-gate"><h2>Sign in to view order history</h2><p>Sign in to see orders placed from this account.</p><button className="btn primary" type="button" onClick={() => { setAuthDialogRole('customer'); setShowAuthDialog(true) }}>Sign in as Customer</button></section>}
           </section>
         ) : (
@@ -1519,7 +1689,7 @@ function App() {
                 <p className="results-label">{category === 'All items' ? 'Everyday essentials' : category}<span> · {visibleProducts.length} items</span></p>
                 {visibleProducts.length ? (
                   <ul className="product-list">{visibleProducts.map((product) => (
-                    <ProductCard key={product.id} product={product} quantity={cart[product.id] || 0} onChange={changeQuantity} />
+                    <ProductCard key={product.id} product={product} quantity={cart[product.id] || 0} onChange={changeQuantity} liveMode={supabaseConfigured} stockAlertSubscribed={stockAlertProductIds.has(product.id)} stockAlertBusy={stockAlertBusyProductId === product.id} onToggleBackInStock={toggleBackInStockAlert} />
                   ))}</ul>
                 ) : suggestedProducts.length ? (
                   <div className="voice-search-suggestions" role="group" aria-label="Closest catalogue matches">
