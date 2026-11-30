@@ -1,4 +1,4 @@
-import { ArrowDownToLine, Check, CheckCircle2, Clock3, ClipboardList, Mic, MicOff, PackageCheck, Plus, Save, Trash2, X } from 'lucide-react'
+import { ArrowDownToLine, Check, CheckCircle2, Clock3, ClipboardList, Mic, MicOff, PackageCheck, Plus, Save, Star, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import OrderNotificationControl from './OrderNotificationControl.jsx'
 import { formatMoney, formatQuantity, formatReadyTime, orderChannelLabel } from '../data.js'
@@ -18,6 +18,7 @@ const STATUS_META = {
   ready: { label: 'Ready for pickup', className: 'ready', icon: CheckCircle2 },
   collected: { label: 'Collected', className: 'collected', icon: Check },
   rejected: { label: 'Declined', className: 'rejected', icon: X },
+  cancelled: { label: 'Cancelled by customer', className: 'rejected', icon: X },
 }
 
 function timeLabel(timestamp) {
@@ -67,7 +68,20 @@ function RequestedItemRate({ order, item, onSetRate }) {
   )
 }
 
-function OrderCard({ order, onUpdate, onDeleteOrder, deletingOrderId, onSetRequestedItemRate, liveMode }) {
+function SubstitutionPicker({ order, item, products, onPropose, busyId }) {
+  const [productId, setProductId] = useState('')
+  const latestProposal = (order.substitutions || []).find((proposal) => proposal.orderItemId === item.id)
+  const choices = products.filter((product) => product.id !== item.productId && product.unit === item.unit && Number(product.stock) >= Number(item.quantity))
+  useEffect(() => setProductId(choices[0]?.id || ''), [item.id, choices.map((product) => product.id).join('|')])
+  if (latestProposal?.status === 'pending') return <p className="substitution-shopkeeper-status">Waiting for the customer to respond to a substitution request.</p>
+  if (!choices.length) return null
+  return <form className="shopkeeper-substitution-form" onSubmit={(event) => { event.preventDefault(); if (productId) onPropose(order.dbId, item.id, productId) }}>
+    <label><span>Suggest a replacement for {item.name}</span><select value={productId} onChange={(event) => setProductId(event.target.value)}>{choices.map((product) => <option key={product.id} value={product.id}>{product.name} · {formatMoney(product.price)}/{product.unit}</option>)}</select></label>
+    <button className="substitution-suggest-button" type="submit" disabled={!productId || Boolean(busyId)}>{busyId === item.id ? 'Sending…' : 'Ask customer'}</button>
+  </form>
+}
+
+function OrderCard({ order, onUpdate, onDeleteOrder, deletingOrderId, onSetRequestedItemRate, liveMode, products = [], onProposeSubstitution, substitutionBusyId = '' }) {
   const [pickupPin, setPickupPin] = useState('')
   const meta = STATUS_META[order.status] || STATUS_META.pending
   const StatusIcon = meta.icon
@@ -106,6 +120,8 @@ function OrderCard({ order, onUpdate, onDeleteOrder, deletingOrderId, onSetReque
           </div>
         ))}
       </div>
+      {liveMode && ['pending','preparing'].includes(order.status) && order.items.filter((item) => !item.custom && item.productId).map((item) => <SubstitutionPicker key={item.id} order={order} item={item} products={products} onPropose={onProposeSubstitution} busyId={substitutionBusyId} />)}
+      {order.rating && <div className="shopkeeper-order-rating"><span>Pickup rating</span><strong>{'★'.repeat(Number(order.rating.value))}{'☆'.repeat(5 - Number(order.rating.value))} · {order.rating.value}/5</strong>{order.rating.comment && <p>{order.rating.comment}</p>}</div>}
       {order.status === 'ready' && liveMode && (
         <form className="pickup-pin-form" onSubmit={(event) => { event.preventDefault(); if (/^\d{4}$/.test(pickupPin)) onUpdate(order.id, 'collected', pickupPin) }}>
           <label htmlFor={'pickup-pin-' + order.dbId}>Customer’s 4-digit pickup PIN</label>
@@ -114,7 +130,7 @@ function OrderCard({ order, onUpdate, onDeleteOrder, deletingOrderId, onSetReque
       )}
       <div className="order-card-bottom">
         <div><span>{order.payment}</span><strong>{formatMoney(order.total)}</strong>{order.discountAmount > 0 && <small className="order-total-note">Subtotal {formatMoney(order.subtotal)} · offer {order.offerCode} saved {formatMoney(order.discountAmount)}</small>}{unpricedCount > 0 && <small className="order-total-note">Confirmed subtotal · {unpricedCount} requested {unpricedCount === 1 ? 'item' : 'items'} awaiting rate</small>}</div>
-        {(primaryAction || order.status === 'collected' || order.status === 'rejected') && (
+        {(primaryAction || order.status === 'collected' || order.status === 'rejected' || order.status === 'cancelled') && (
           <div className="order-actions">
             {primaryAction && (order.status !== 'ready' || !liveMode) && (
               <>
@@ -126,9 +142,9 @@ function OrderCard({ order, onUpdate, onDeleteOrder, deletingOrderId, onSetReque
                 </button>
               </>
             )}
-            {(order.status === 'collected' || order.status === 'rejected') && (
+            {(order.status === 'collected' || order.status === 'rejected' || order.status === 'cancelled') && (
               <button className="reject-button" type="button" onClick={() => onDeleteOrder(order.id)} disabled={deletingOrderId === order.id}>
-                <Trash2 size={15} />{deletingOrderId === order.id ? 'Deleting…' : order.status === 'rejected' ? 'Remove declined order' : 'Remove from my history'}
+                <Trash2 size={15} />{deletingOrderId === order.id ? 'Deleting…' : order.status === 'rejected' ? 'Remove declined order' : order.status === 'cancelled' ? 'Remove cancelled order' : 'Remove from my history'}
               </button>
             )}
             {readyDelete && (
@@ -293,7 +309,8 @@ function AddProductForm({ categories, products = [], onAddProduct }) {
     if (event.key !== 'Enter' || event.nativeEvent.isComposing || !(field instanceof HTMLInputElement) || field.type === 'date') return
     if (typeof window === 'undefined' || !window.matchMedia('(max-width: 600px)').matches) return
 
-    // Mobile keyboards can submit the whole form on Next/Done. Keep focus in the catalogue fields.
+    // Mobile keyboards often submit the whole form when their Next/Done key is pressed.
+    // Keep the current field active unless this input has a deliberate next field.
     event.preventDefault()
     const nextFieldName = field.dataset.nextField
     if (nextFieldName) {
@@ -647,7 +664,7 @@ function CategoryManager({ categories, onAddCategory, onRemoveCategory }) {
   )
 }
 
-export default function Dashboard({ orders, products, categories, onAddCategory, onRemoveCategory, onUpdateOrder, onSetRequestedItemRate, onDeleteOrder, deletingOrderId = '', onResetSamples, onSaveProduct, onAddProduct, onRemoveProduct, liveMode = false, realtimeConnected = false, shopkeeperName = 'Ramesh', notificationEnabled = false, notificationPermission = 'unsupported', pushConfigured = false, onToggleNotifications, onLoadDailySales, onLoadRestock, offers = [], storeStatus = null, onCreateOffer, onToggleOffer, onDeleteOffer, onSaveStoreSettings, onSaveStoreContact, onUploadProductImage, onRemoveProductImage, onExportReport }) {
+export default function Dashboard({ orders, products, categories, onAddCategory, onRemoveCategory, onUpdateOrder, onSetRequestedItemRate, onDeleteOrder, deletingOrderId = '', onProposeSubstitution, substitutionBusyId = '', onResetSamples, onSaveProduct, onAddProduct, onRemoveProduct, liveMode = false, realtimeConnected = false, shopkeeperName = 'Ramesh', notificationEnabled = false, notificationPermission = 'unsupported', pushConfigured = false, onToggleNotifications, onLoadDailySales, onLoadRestock, offers = [], storeStatus = null, onCreateOffer, onToggleOffer, onDeleteOffer, onSaveStoreSettings, onSaveStoreContact, onUploadProductImage, onRemoveProductImage, onExportReport }) {
   const [filter, setFilter] = useState('all')
   const [section, setSection] = useState('orders')
   const [inventorySearch, setInventorySearch] = useState('')
@@ -710,7 +727,7 @@ export default function Dashboard({ orders, products, categories, onAddCategory,
           ))}
         </div>
         <div className="order-list">
-          {visibleOrders.length ? visibleOrders.map((order) => <OrderCard key={order.id} order={order} onUpdate={onUpdateOrder} onDeleteOrder={onDeleteOrder} deletingOrderId={deletingOrderId} onSetRequestedItemRate={onSetRequestedItemRate} liveMode={liveMode} />) : (
+          {visibleOrders.length ? visibleOrders.map((order) => <OrderCard key={order.id} order={order} onUpdate={onUpdateOrder} onDeleteOrder={onDeleteOrder} deletingOrderId={deletingOrderId} onSetRequestedItemRate={onSetRequestedItemRate} liveMode={liveMode} products={products} onProposeSubstitution={onProposeSubstitution} substitutionBusyId={substitutionBusyId} />) : (
             <div className="no-orders"><span>🌱</span><strong>Nothing in this view right now</strong><p>New customer orders will appear here as soon as they’re placed.</p></div>
           )}
         </div>

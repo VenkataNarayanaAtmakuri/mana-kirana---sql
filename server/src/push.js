@@ -103,7 +103,7 @@ export async function sendPushNotification(profileIds, notification) {
     const payload = JSON.stringify({
       title: String(notification.title || 'Mana Kirana order update').slice(0, 80),
       body: String(notification.body || 'Open Mana Kirana to view your order update.').slice(0, 200),
-      url: notification.url === '/shopkeeper' ? '/shopkeeper' : '/orders',
+      url: ['/shopkeeper', '/orders'].includes(notification.url) ? notification.url : '/',
       tag: String(notification.tag || 'mana-kirana-order-update').slice(0, 120),
     })
     await Promise.allSettled(rows.map(async (row) => {

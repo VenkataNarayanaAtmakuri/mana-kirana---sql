@@ -9,6 +9,8 @@ export default function CartPanel({
   discountAmount = 0,
   discountedTotal = total,
   coupon = null,
+  editOrderLabel = '',
+  editOfferCode = '',
   couponCode = '',
   couponError = '',
   couponBusy = false,
@@ -28,6 +30,7 @@ export default function CartPanel({
   alternatePickupPhone = '',
   onAlternatePickupPhoneChange,
   onSubmit,
+  onCancelEdit,
   channelLabel,
   successOrderId,
   successOrder,
@@ -49,6 +52,7 @@ export default function CartPanel({
         )}
       </div>
       <div className="cart-channel"><span className="channel-dot" />{channelLabel}</div>
+      {editOrderLabel && <div className="cart-edit-order-banner"><span>Editing pending order <strong>{editOrderLabel}</strong></span><button type="button" onClick={onCancelEdit}>Cancel edit</button></div>}
 
       {successOrderId && (
         <div className="order-success" role="status">
@@ -102,7 +106,7 @@ export default function CartPanel({
               <p className="requested-items-note">The shopkeeper will confirm the rate. This amount is excluded from the subtotal above and is payable at the shop desk.</p>
             </div>
           )}
-          {liveMode && <form className="offer-code-form" onSubmit={(event) => { event.preventDefault(); void onApplyCoupon?.() }}>
+          {liveMode && !editOrderLabel && <form className="offer-code-form" onSubmit={(event) => { event.preventDefault(); void onApplyCoupon?.() }}>
             <label htmlFor="checkout-offer-code">Offer code</label>
             <div><input id="checkout-offer-code" value={couponCode} onChange={(event) => onCouponCodeChange?.(event.target.value.toUpperCase())} maxLength={24} autoComplete="off" placeholder="e.g. SAVE10" /><button className="btn" type="submit" disabled={couponBusy || !couponCode.trim()}>{couponBusy ? 'Checking…' : coupon ? 'Reapply' : 'Apply'}</button></div>
             {couponError && <p className="offer-code-error" role="alert">{couponError}</p>}
@@ -110,13 +114,13 @@ export default function CartPanel({
           </form>}
           <div className="bill-summary">
             <div><span>Confirmed items subtotal</span><strong>{formatMoney(total)}</strong></div>
-            {discountAmount > 0 && <div className="bill-discount"><span>Offer discount {coupon?.code ? '(' + coupon.code + ')' : ''}</span><strong>−{formatMoney(discountAmount)}</strong></div>}
+            {discountAmount > 0 && <div className="bill-discount"><span>{editOrderLabel ? 'Existing offer discount' : 'Offer discount'} {(coupon?.code || (editOrderLabel && editOfferCode)) ? '(' + (coupon?.code || editOfferCode) + ')' : ''}</span><strong>−{formatMoney(discountAmount)}</strong></div>}
             <div><span>Pickup</span><strong className="free-label">Free</strong></div>
             <div className="bill-total"><span>{customItems.length ? 'Confirmed amount' : 'Estimated total'}</span><strong>{formatMoney(discountedTotal)}</strong></div>
             <p>{customItems.length ? 'Unlisted item prices are not included; settle the confirmed rate at the shop desk.' : 'Final weight of loose items may vary slightly at the store.'}</p>
           </div>
           {coupon && total < coupon.minimumOrder && <p className="minimum-order-warning" role="status">Add items to reach this offer’s ₹{formatMoney(coupon.minimumOrder)} minimum basket.</p>}
-          {discountedTotal < minimumOrderValue && <p className="minimum-order-warning" role="status">Add priced items to reach the ₹{minimumOrderValue} minimum. Unpriced requests do not count.</p>}
+          {discountedTotal < minimumOrderValue && <p className="minimum-order-warning" role="status">{editOrderLabel ? 'Add items so the existing offer leaves at least ₹' + minimumOrderValue + ' to pay.' : 'Add priced items to reach the ₹' + minimumOrderValue + ' minimum. Unpriced requests do not count.'}</p>}
           <form className="checkout-form" onSubmit={onSubmit}>
             <label className="field-label" htmlFor="customer-name">Name for pickup</label>
             <input id="customer-name" autoComplete="name" value={customerName} onChange={(event) => onNameChange(event.target.value)} placeholder="e.g. Ananya Reddy" required />
@@ -142,9 +146,9 @@ export default function CartPanel({
             <p className="checkout-phone-hint" id="alternate-pickup-hint">Add this if someone else may collect the order. The shopkeeper can see both numbers.</p>
             {!storeAcceptingOrders && <p className="store-closed-checkout" role="status">{storeStatus?.message || 'The shop is not accepting orders right now.'}</p>}
             <button className="place-order-button" type="submit" disabled={discountedTotal < minimumOrderValue || !storeAcceptingOrders || (coupon && total < coupon.minimumOrder)}>
-              {!storeAcceptingOrders ? 'Ordering is paused' : discountedTotal < minimumOrderValue ? <>Minimum is ₹{minimumOrderValue}</> : customItems.length ? <>{liveMode ? 'Place order' : 'Place demo order'} <span>{formatMoney(discountedTotal)} confirmed + price pending</span></> : <>{liveMode ? 'Place order' : 'Place demo order'} <span>{formatMoney(discountedTotal)}</span></>}
+              {!storeAcceptingOrders ? 'Ordering is paused' : discountedTotal < minimumOrderValue ? <>Minimum is ₹{minimumOrderValue}</> : customItems.length ? <>{editOrderLabel ? 'Save order changes' : liveMode ? 'Place order' : 'Place demo order'} <span>{formatMoney(discountedTotal)} confirmed + price pending</span></> : <>{editOrderLabel ? 'Save order changes' : liveMode ? 'Place order' : 'Place demo order'} <span>{formatMoney(discountedTotal)}</span></>}
             </button>
-            <p className="payment-footnote">{customItems.length ? 'The shopkeeper will confirm requested-item prices and availability while preparing your order. Pay when collecting your groceries at the shop.' : liveMode ? 'The shopkeeper confirms availability while preparing your order. Pay when collecting your groceries at the shop.' : 'Demo orders do not process payments. Live orders are paid for when collected at the shop.'}</p>
+            <p className="payment-footnote">{editOrderLabel ? 'You can edit this order only while it is still waiting for shopkeeper action. Payment remains due at pickup.' : customItems.length ? 'The shopkeeper will confirm requested-item prices and availability while preparing your order. Pay when collecting your groceries at the shop.' : liveMode ? 'The shopkeeper confirms availability while preparing your order. Pay when collecting your groceries at the shop.' : 'Demo orders do not process payments. Live orders are paid for when collected at the shop.'}</p>
           </form>
         </>
       )}

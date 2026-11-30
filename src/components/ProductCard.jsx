@@ -1,7 +1,7 @@
 import { memo, useEffect, useState } from 'react'
 import { formatMoney, getQuantityOptions } from '../data.js'
 
-function ProductCard({ product, quantity, onChange }) {
+function ProductCard({ product, quantity, onChange, liveMode = false, stockAlertSubscribed = false, stockAlertBusy = false, onToggleBackInStock }) {
   const quantities = getQuantityOptions(product).filter((option) => !option.disabled)
   const [customAmount, setCustomAmount] = useState('')
   const [customUnit, setCustomUnit] = useState('g')
@@ -10,7 +10,7 @@ function ProductCard({ product, quantity, onChange }) {
   const stockKnown = product.stock !== null && product.stock !== undefined && Number.isFinite(Number(product.stock))
   const available = stockKnown ? Math.max(0, Number(product.stock) || 0) : null
   const selectedQuantity = Number(quantity) || 0
-  const outOfStock = stockKnown ? quantities.length === 0 : product.inStock !== true
+  const outOfStock = stockKnown ? available <= 0 : product.inStock !== true
   const customValue = Number(customAmount)
   const isLooseProduct = product.unit === 'kg'
   const customQuantity = isLooseProduct ? customValue / (customUnit === 'kg' ? 1 : 1000) : customValue
@@ -35,7 +35,7 @@ function ProductCard({ product, quantity, onChange }) {
         <div className="rate">{formatMoney(product.price)} <span>/ {product.unit}</span></div>
       </div>
       <div className="ctl">
-        {outOfStock ? <div className="quantity-controls quantity-unavailable"><span className="badge b-warn" role="status">Out of stock</span></div> : (
+        {outOfStock ? <div className="quantity-controls quantity-unavailable"><span className="badge b-warn" role="status">Out of stock</span>{liveMode && <button className="back-in-stock-button" type="button" onClick={() => onToggleBackInStock?.(product.id)} disabled={stockAlertBusy} aria-pressed={stockAlertSubscribed}>{stockAlertBusy ? 'Saving…' : stockAlertSubscribed ? 'Stop alert' : 'Notify me'}</button>}</div> : (
           <div className="quantity-controls">
             <div className="quantity-quick-picks" aria-label={'Common amounts of ' + product.name}>
               {quantities.map((option) => <button className="quantity-quick-pick" key={option.value} type="button" aria-pressed={Math.abs(selectedQuantity - Number(option.value)) < 0.000001} onClick={() => onChange(product.id, Number(option.value))}>{option.label}</button>)}

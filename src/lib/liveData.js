@@ -38,8 +38,20 @@ export async function fetchLiveOrders(scope = 'customer') {
       payment: row.payment_method === 'upi_demo' ? 'UPI · demo only' : 'Pay at pickup', total: Number(row.total), subtotal: Number(row.subtotal ?? row.total), discountAmount: Number(row.discount_amount || 0), offerCode: row.offer_code || '', pickupPin: row.pickup_pin || '', createdAt: row.created_at,
       estimatedReadyAt: row.estimated_ready_at, readyAt, shopkeeperRemoved: Boolean(row.shopkeeper_removed), updatedAt: row.updated_at, sample: false, stockDeducted: Boolean(row.stock_deducted),
       items: (row.items || []).map((item) => ({ id: item.id, productId: item.product_id || item.id, name: item.item_name, emoji: item.emoji || (item.custom_request ? '📝' : '🛍️'), quantity: Number(item.quantity), unit: item.unit, price: item.price == null ? null : Number(item.price), lineTotal: item.line_total == null ? null : Number(item.line_total), custom: item.custom_request, priced: item.price_confirmed })),
+      substitutions: (row.substitutions || []).map((proposal) => ({ id: proposal.id, orderItemId: proposal.order_item_id, originalName: proposal.original_name, originalUnitPrice: Number(proposal.original_unit_price), proposedProductId: proposal.proposed_product_id, proposedName: proposal.proposed_name, proposedEmoji: proposal.proposed_emoji, quantity: Number(proposal.quantity), unit: proposal.unit, proposedUnitPrice: Number(proposal.proposed_unit_price), proposedLineTotal: Number(proposal.proposed_line_total), status: proposal.status, createdAt: proposal.created_at, respondedAt: proposal.responded_at })),
+      rating: row.rating ? { value: Number(row.rating.value), comment: row.rating.comment || '', updatedAt: row.rating.updated_at } : null,
     }
   })
+}
+export async function fetchBackInStockSubscriptions() {
+  const data = await request('/api/back-in-stock')
+  return Array.isArray(data.productIds) ? data.productIds : []
+}
+export async function subscribeToBackInStock(productId) {
+  return request('/api/back-in-stock/' + encodeURIComponent(productId), { method: 'POST', body: '{}' })
+}
+export async function unsubscribeFromBackInStock(productId) {
+  return request('/api/back-in-stock/' + encodeURIComponent(productId), { method: 'DELETE' })
 }
 export async function fetchCustomerMessages() { return request('/api/messages') }
 export async function fetchLiveAlerts() {
@@ -93,6 +105,17 @@ export async function deleteLiveProductImage(productId) {
   return request('/api/products/' + encodeURIComponent(productId) + '/image', { method: 'DELETE' })
 }
 export async function placeLiveOrder(details) { return request('/api/orders', { method: 'POST', body: JSON.stringify(details) }) }
+export async function editLivePendingOrder(orderId, details) { return request('/api/orders/' + encodeURIComponent(orderId), { method: 'PUT', body: JSON.stringify(details) }) }
+export async function cancelLivePendingOrder(orderId) { return request('/api/orders/' + encodeURIComponent(orderId) + '/cancel', { method: 'POST', body: '{}' }) }
+export async function proposeLiveSubstitution(orderId, orderItemId, productId) {
+  return request('/api/orders/' + encodeURIComponent(orderId) + '/substitutions', { method: 'POST', body: JSON.stringify({ orderItemId, productId }) })
+}
+export async function respondLiveSubstitution(proposalId, response) {
+  return request('/api/substitutions/' + encodeURIComponent(proposalId), { method: 'PATCH', body: JSON.stringify({ response }) })
+}
+export async function rateLivePickup(orderId, rating, comment) {
+  return request('/api/orders/' + encodeURIComponent(orderId) + '/rating', { method: 'POST', body: JSON.stringify({ rating, comment }) })
+}
 export async function updateLiveOrderStatus(orderId, nextStatus, pickupPin) {
   if (nextStatus === 'collected') return request('/api/orders/' + encodeURIComponent(orderId) + '/collect', { method: 'POST', body: JSON.stringify({ pickupPin }) })
   return request('/api/orders/' + encodeURIComponent(orderId) + '/status', { method: 'PATCH', body: JSON.stringify({ status: nextStatus }) })
