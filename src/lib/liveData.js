@@ -27,6 +27,7 @@ export async function fetchCustomerSpendingSummary(period = 'month') {
   if (!['week', 'month'].includes(period)) throw new Error('Choose a valid spending period.')
   return request('/api/customer/spending-summary?period=' + encodeURIComponent(period))
 }
+export async function fetchLiveLoyaltyWallet() { return request('/api/customer/loyalty-wallet') }
 export async function fetchLiveOrders(scope = 'customer') {
   if (!['customer', 'shopkeeper'].includes(scope)) throw new Error('Choose a valid order history.')
   const rows = await request('/api/orders?scope=' + encodeURIComponent(scope))
@@ -35,7 +36,7 @@ export async function fetchLiveOrders(scope = 'customer') {
     return {
       id: orderLabel(row.order_number), dbId: row.id, name: row.customer_name,
       phone: row.customer_phone || '', pickupPhone: row.pickup_phone || '', channel: row.channel, status: row.status,
-      payment: row.payment_method === 'upi_demo' ? 'UPI · demo only' : 'Pay at pickup', total: Number(row.total), subtotal: Number(row.subtotal ?? row.total), discountAmount: Number(row.discount_amount || 0), offerCode: row.offer_code || '', pickupPin: row.pickup_pin || '', createdAt: row.created_at,
+      payment: row.payment_method === 'upi_demo' ? 'UPI · demo only' : 'Pay at pickup', total: Number(row.total), subtotal: Number(row.subtotal ?? row.total), discountAmount: Number(row.discount_amount || 0), offerCode: row.offer_code || '', loyaltyRedeemedPoints: Number(row.loyalty_redeemed_points || 0), loyaltyEarnedPoints: Number(row.loyalty_earned_points || 0), pickupPin: row.pickup_pin || '', createdAt: row.created_at,
       estimatedReadyAt: row.estimated_ready_at, readyAt, shopkeeperRemoved: Boolean(row.shopkeeper_removed), updatedAt: row.updated_at, sample: false, stockDeducted: Boolean(row.stock_deducted),
       items: (row.items || []).map((item) => ({ id: item.id, productId: item.product_id || item.id, name: item.item_name, emoji: item.emoji || (item.custom_request ? '📝' : '🛍️'), quantity: Number(item.quantity), unit: item.unit, price: item.price == null ? null : Number(item.price), lineTotal: item.line_total == null ? null : Number(item.line_total), custom: item.custom_request, priced: item.price_confirmed })),
       substitutions: (row.substitutions || []).map((proposal) => ({ id: proposal.id, orderItemId: proposal.order_item_id, originalName: proposal.original_name, originalUnitPrice: Number(proposal.original_unit_price), proposedProductId: proposal.proposed_product_id, proposedName: proposal.proposed_name, proposedEmoji: proposal.proposed_emoji, quantity: Number(proposal.quantity), unit: proposal.unit, proposedUnitPrice: Number(proposal.proposed_unit_price), proposedLineTotal: Number(proposal.proposed_line_total), status: proposal.status, createdAt: proposal.created_at, respondedAt: proposal.responded_at })),
@@ -175,3 +176,4 @@ function poll(onChange, onStatus, intervalMs) {
 export function subscribeToCatalog(onChange, onStatus) { return poll(onChange, onStatus, 30000) }
 export function subscribeToAccount(onChange, onStatus) { return poll(onChange, onStatus, 20000) }
 export function subscribeToAlerts(onChange, onStatus) { return poll(onChange, onStatus, 5000) }
+

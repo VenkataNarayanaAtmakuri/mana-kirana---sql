@@ -151,8 +151,8 @@ function normalizeStoreMapUrl(value) {
   } catch { return null }
 }
 async function readStoreStatus(queryable = pool, { includeContact = true } = {}) {
-  const { rows } = await queryable.query('SELECT hours,status_override,closed_message FROM store_settings WHERE id=1')
-  const setting = rows[0] || { hours: DEFAULT_STORE_HOURS, status_override: 'auto', closed_message: 'The shop is closed right now.' }
+  const { rows } = await queryable.query('SELECT hours,status_override,closed_message,loyalty_enabled FROM store_settings WHERE id=1')
+  const setting = rows[0] || { hours: DEFAULT_STORE_HOURS, status_override: 'auto', closed_message: 'The shop is closed right now.', loyalty_enabled: false }
   let contact = DEFAULT_STORE_CONTACT
   if (includeContact) {
     try {
@@ -179,9 +179,27 @@ async function readStoreStatus(queryable = pool, { includeContact = true } = {})
   return {
     acceptingOrders, message, hours: setting.hours || DEFAULT_STORE_HOURS,
     statusOverride: setting.status_override || 'auto', closedMessage: setting.closed_message || '',
+    loyaltyEnabled: Boolean(setting.loyalty_enabled),
     storeName: contact.store_name, contactPhone: contact.contact_phone,
     contactAddress: contact.contact_address, mapsUrl: contact.maps_url,
   }
+}
+async function lockLoyaltyAccount(client, customerId) {
+  await client.query('INSERT INTO loyalty_accounts(customer_id) VALUES($1) ON CONFLICT(customer_id) DO NOTHING', [customerId])
+  const { rows } = await client.query('SELECT points_balance,spend_progress FROM loyalty_accounts WHERE customer_id=$1 FOR UPDATE', [customerId])
+  return rows[0]
+}
+async function restoreLoyaltyReservation(client, order) {
+  const points = Number(order.loyalty_redeemed_points || 0)
+  if (!points) return 0
+  await lockLoyaltyAccount(client, order.customer_id)
+  const entry = await client.query(
+    "INSERT INTO loyalty_ledger(customer_id,order_id,entry_type,points_change) VALUES($1,$2,'restored',$3) ON CONFLICT(order_id,entry_type) DO NOTHING RETURNING id",
+    [order.customer_id, order.id, points],
+  )
+  if (entry.rows[0]) await client.query('UPDATE loyalty_accounts SET points_balance=points_balance+$2,updated_at=now() WHERE customer_id=$1', [order.customer_id, points])
+  await client.query('UPDATE orders SET loyalty_redeemed_points=0 WHERE id=$1', [order.id])
+  return points
 }
 const PRODUCT_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const PRODUCT_IMAGE_MAX_BYTES = 2 * 1024 * 1024
@@ -544,17 +562,30 @@ router.get('/products/:id/image', async (req, res) => {
   }
 })
 router.patch('/store-settings', requireAuth, requireShopkeeper, async (req, res) => {
-  const hours = normalizeStoreHours(req.body.hours)
-  const statusOverride = String(req.body.statusOverride || '')
-  const closedMessage = String(req.body.closedMessage || '').trim()
-  if (!hours) return res.status(400).json({ error: 'Set valid opening and closing times for all seven days.' })
-  if (!['auto','open','closed'].includes(statusOverride)) return res.status(400).json({ error: 'Choose automatic hours, temporarily open, or closed.' })
-  if (closedMessage.length > 180) return res.status(400).json({ error: 'The closure message must be 180 characters or fewer.' })
-  await pool.query(
-    'INSERT INTO store_settings(id,hours,status_override,closed_message) VALUES(1,$1::jsonb,$2,$3) ON CONFLICT(id) DO UPDATE SET hours=EXCLUDED.hours,status_override=EXCLUDED.status_override,closed_message=EXCLUDED.closed_message,updated_at=now()',
-    [JSON.stringify(hours), statusOverride, closedMessage || 'The shop is closed right now.'],
-  )
-  res.json(await readStoreStatus())
+  const hasHours = Object.hasOwn(req.body, 'hours')
+  const hasStatus = Object.hasOwn(req.body, 'statusOverride')
+  const hasClosedMessage = Object.hasOwn(req.body, 'closedMessage')
+  const hasLoyalty = Object.hasOwn(req.body, 'loyaltyEnabled')
+  if (!hasHours && !hasStatus && !hasClosedMessage && !hasLoyalty) return res.status(400).json({ error: 'Choose a store setting to update.' })
+  const hours = hasHours ? normalizeStoreHours(req.body.hours) : null
+  const statusOverride = hasStatus ? String(req.body.statusOverride || '') : null
+  const closedMessageValue = hasClosedMessage ? String(req.body.closedMessage || '').trim() : null
+  const closedMessage = hasClosedMessage ? (closedMessageValue || 'The shop is closed right now.') : null
+  const loyaltyEnabled = hasLoyalty ? req.body.loyaltyEnabled : null
+  if (hasHours && !hours) return res.status(400).json({ error: 'Set valid opening and closing times for all seven days.' })
+  if (hasStatus && !['auto','open','closed'].includes(statusOverride)) return res.status(400).json({ error: 'Choose automatic hours, temporarily open, or closed.' })
+  if (hasClosedMessage && closedMessageValue.length > 180) return res.status(400).json({ error: 'The closure message must be 180 characters or fewer.' })
+  if (hasLoyalty && typeof loyaltyEnabled !== 'boolean') return res.status(400).json({ error: 'Choose whether the loyalty program is on or off.' })
+  try {
+    await pool.query(
+      'UPDATE store_settings SET hours=COALESCE($1::jsonb,hours),status_override=COALESCE($2::text,status_override),closed_message=COALESCE($3::text,closed_message),loyalty_enabled=COALESCE($4::boolean,loyalty_enabled),updated_at=now() WHERE id=1',
+      [hours ? JSON.stringify(hours) : null, statusOverride, closedMessage, loyaltyEnabled],
+    )
+    res.json(await readStoreStatus())
+  } catch (error) {
+    if (error.code === '42703') return res.status(503).json({ error: 'Apply server/sql/migrations/20261210_loyalty_points.sql before changing the loyalty setting.' })
+    throw error
+  }
 })
 router.patch('/store-contact', requireAuth, requireShopkeeper, async (req, res) => {
   const storeName = String(req.body.storeName || '').trim()
@@ -803,6 +834,33 @@ router.get('/customer/spending-summary', requireAuth, async (req, res) => {
   )
   res.json({ period, orderCount: Number(rows[0]?.order_count || 0), total: Number(rows[0]?.total || 0), unpricedOrderCount: Number(rows[0]?.unpriced_order_count || 0) })
 })
+router.get('/customer/loyalty-wallet', requireAuth, async (req, res) => {
+  try {
+    await pool.query('INSERT INTO loyalty_accounts(customer_id) VALUES($1) ON CONFLICT(customer_id) DO NOTHING', [req.session.user.id])
+    const [account, settings, entries] = await Promise.all([
+      pool.query('SELECT points_balance,spend_progress FROM loyalty_accounts WHERE customer_id=$1', [req.session.user.id]),
+      pool.query('SELECT loyalty_enabled FROM store_settings WHERE id=1'),
+      pool.query(`SELECT ledger.id,ledger.entry_type,ledger.points_change,ledger.eligible_spend,ledger.created_at,orders.order_number,orders.status AS order_status,
+        EXISTS (SELECT 1 FROM loyalty_ledger restored WHERE restored.order_id=orders.id AND restored.entry_type='restored') AS points_restored
+        FROM loyalty_ledger ledger LEFT JOIN orders ON orders.id=ledger.order_id
+        WHERE ledger.customer_id=$1 ORDER BY ledger.created_at DESC LIMIT 12`, [req.session.user.id]),
+    ])
+    const wallet = account.rows[0] || { points_balance: 0, spend_progress: 0 }
+    res.json({
+      pointsBalance: Number(wallet.points_balance || 0),
+      spendProgress: Number(wallet.spend_progress || 0),
+      programEnabled: Boolean(settings.rows[0]?.loyalty_enabled),
+      entries: entries.rows.map((entry) => ({
+        id: entry.id, type: entry.entry_type, pointsChange: Number(entry.points_change),
+        eligibleSpend: Number(entry.eligible_spend || 0), orderNumber: entry.order_number, orderStatus: entry.order_status, pointsRestored: Boolean(entry.points_restored),
+        createdAt: entry.created_at,
+      })),
+    })
+  } catch (error) {
+    if (error.code === '42P01' || error.code === '42703') return res.status(503).json({ error: 'Apply server/sql/migrations/20261210_loyalty_points.sql before using loyalty points.' })
+    throw error
+  }
+})
 router.delete('/orders/:id', requireAuth, async (req, res) => {
   const role = req.session.user.role
   const requestedScope = String(req.query.scope || '')
@@ -813,7 +871,7 @@ router.delete('/orders/:id', requireAuth, async (req, res) => {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    const { rows } = await client.query('SELECT id,customer_id,status,updated_at FROM orders WHERE id=$1 FOR UPDATE', [req.params.id])
+    const { rows } = await client.query('SELECT id,customer_id,status,updated_at,loyalty_redeemed_points FROM orders WHERE id=$1 FOR UPDATE', [req.params.id])
     const order = rows[0]
     if (!order) {
       await client.query('ROLLBACK')
@@ -855,6 +913,8 @@ router.delete('/orders/:id', requireAuth, async (req, res) => {
       return res.status(409).json({ error })
     }
 
+    if (scope === 'shopkeeper' && order.status === 'ready') await restoreLoyaltyReservation(client, order)
+
     // Hiding one side's history keeps the order and its item details available to the other side.
     const hiddenMarker = '__order_hidden__:' + scope + ':' + req.session.user.id
     await client.query(
@@ -873,6 +933,8 @@ router.delete('/orders/:id', requireAuth, async (req, res) => {
 router.post('/orders', requireAuth, orderIpLimiter, orderCustomerLimiter, async (req, res) => {
   const { name, phone: rawPhone, pickupPhone: rawPickupPhone, channel, items } = req.body
   const offerCode = String(req.body.offerCode || '').trim().toUpperCase()
+  const loyaltyPointsRaw = req.body.loyaltyPointsToRedeem ?? 0
+  const loyaltyPointsToRedeem = Number(loyaltyPointsRaw)
   const acceptedPriceChanges = new Map()
   for (const change of Array.isArray(req.body.acceptedPriceChanges) ? req.body.acceptedPriceChanges : []) {
     if (change && change.product_id != null && Number.isFinite(Number(change.price))) {
@@ -880,6 +942,8 @@ router.post('/orders', requireAuth, orderIpLimiter, orderCustomerLimiter, async 
     }
   }
   if (offerCode && !/^[A-Z0-9-]{3,24}$/.test(offerCode)) return res.status(400).json({ error: 'Enter a valid offer code.' })
+  if (!Number.isSafeInteger(loyaltyPointsToRedeem) || loyaltyPointsToRedeem < 0) return res.status(400).json({ error: 'Enter a whole number of loyalty points to redeem.' })
+  if (loyaltyPointsToRedeem > 0 && loyaltyPointsToRedeem < 50) return res.status(400).json({ error: 'Use at least 50 loyalty points at a time.' })
   const phone = phoneE164(rawPhone)
   const pickupText = String(rawPickupPhone || '').trim()
   const pickupPhone = pickupText ? phoneE164(pickupText) : null
@@ -937,8 +1001,15 @@ router.post('/orders', requireAuth, orderIpLimiter, orderCustomerLimiter, async 
       if (subtotal < Number(appliedOffer.minimum_order)) throw new ApiError(400, 'This offer requires a confirmed subtotal of at least ₹' + Number(appliedOffer.minimum_order).toFixed(0) + '.')
       discountAmount = roundMoney(subtotal * Number(appliedOffer.discount_percent) / 100)
     }
-    const total = roundMoney(subtotal - discountAmount)
-    if (total < 100) throw new ApiError(400, 'The order total after discount must be at least ₹100.')
+    const preLoyaltyTotal = roundMoney(subtotal - discountAmount)
+    if (preLoyaltyTotal < 100) throw new ApiError(400, 'The order total after discount must be at least ₹100.')
+    if (loyaltyPointsToRedeem > preLoyaltyTotal) throw new ApiError(400, 'You cannot redeem more points than the amount due after offers.')
+    let loyaltyAccount = null
+    if (loyaltyPointsToRedeem > 0) {
+      loyaltyAccount = await lockLoyaltyAccount(client, req.session.user.id)
+      if (loyaltyPointsToRedeem > Number(loyaltyAccount.points_balance || 0)) throw new ApiError(409, 'Your loyalty balance changed. Refresh your wallet and try again.')
+    }
+    const total = roundMoney(preLoyaltyTotal - loyaltyPointsToRedeem)
     // Serialize queue-slot allocation so concurrent orders cannot receive the same 15-minute slot.
     await client.query('SELECT pg_advisory_xact_lock(773041, 1)')
     const queue = await client.query("SELECT COALESCE(MAX(estimated_ready_at),now()) AS latest FROM orders WHERE status IN ('pending','preparing')")
@@ -946,7 +1017,11 @@ router.post('/orders', requireAuth, orderIpLimiter, orderCustomerLimiter, async 
     const latest = new Date(queue.rows[0].latest).getTime()
     const ready = new Date(Math.max(Date.now() + (count.rows[0].n + 1) * 15 * 60000, latest + 15 * 60000))
     const pickupPin = String(randomInt(0, 10000)).padStart(4, '0')
-    const order = await client.query('INSERT INTO orders(customer_id,customer_name,customer_phone,pickup_phone,channel,payment_method,subtotal,discount_amount,offer_code,total,pickup_pin,estimated_ready_at,stock_deducted) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id,order_number,estimated_ready_at,status,subtotal,discount_amount,offer_code,total,pickup_pin', [req.session.user.id, String(name).trim(), phone, pickupPhone, channel, 'pickup', subtotal, discountAmount, appliedOffer?.code || null, total, pickupPin, ready.toISOString(), false])
+    const order = await client.query('INSERT INTO orders(customer_id,customer_name,customer_phone,pickup_phone,channel,payment_method,subtotal,discount_amount,offer_code,loyalty_redeemed_points,total,pickup_pin,estimated_ready_at,stock_deducted) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id,order_number,estimated_ready_at,status,subtotal,discount_amount,offer_code,loyalty_redeemed_points,loyalty_earned_points,total,pickup_pin', [req.session.user.id, String(name).trim(), phone, pickupPhone, channel, 'pickup', subtotal, discountAmount, appliedOffer?.code || null, loyaltyPointsToRedeem, total, pickupPin, ready.toISOString(), false])
+    if (loyaltyPointsToRedeem > 0) {
+      await client.query('UPDATE loyalty_accounts SET points_balance=points_balance-$2,updated_at=now() WHERE customer_id=$1', [req.session.user.id, loyaltyPointsToRedeem])
+      await client.query("INSERT INTO loyalty_ledger(customer_id,order_id,entry_type,points_change) VALUES($1,$2,'redeemed',$3)", [req.session.user.id, order.rows[0].id, -loyaltyPointsToRedeem])
+    }
     for (const item of normalized) {
       await client.query('INSERT INTO order_items(order_id,product_id,item_name,emoji,quantity,unit,price,line_total,custom_request,price_confirmed) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [order.rows[0].id, item.product_id || null, item.name, item.emoji || '🛍️', item.quantity, item.unit || 'piece', item.price ?? null, item.line_total ?? null, Boolean(item.custom), !item.custom])
     }
@@ -962,6 +1037,7 @@ router.post('/orders', requireAuth, orderIpLimiter, orderCustomerLimiter, async 
   } catch (error) {
     await client.query('ROLLBACK')
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    if (error.code === '42P01' || error.code === '42703') return res.status(503).json({ error: 'Apply server/sql/migrations/20261210_loyalty_points.sql before placing orders with loyalty points.' })
     throw error
   } finally { client.release() }
 })
@@ -1041,11 +1117,12 @@ router.put('/orders/:id', requireAuth, orderMutationLimiter, async (req, res) =>
     const total = roundMoney(subtotal - discountAmount)
     if (total < 100) throw new ApiError(400, 'The existing offer would bring this edited order below ₹100. Add more items before saving.')
 
+    await restoreLoyaltyReservation(client, order)
     await client.query('DELETE FROM order_items WHERE order_id=$1', [order.id])
     for (const item of normalized) {
       await client.query('INSERT INTO order_items(order_id,product_id,item_name,emoji,quantity,unit,price,line_total,custom_request,price_confirmed) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [order.id, item.productId, item.name, item.emoji || '🛍️', item.quantity, item.unit, item.price, item.lineTotal, item.custom, item.priceConfirmed])
     }
-    await client.query('UPDATE orders SET subtotal=$1,total=$2,updated_at=now() WHERE id=$3', [subtotal, total, order.id])
+    await client.query('UPDATE orders SET subtotal=$1,total=$2,loyalty_redeemed_points=0,updated_at=now() WHERE id=$3', [subtotal, total, order.id])
     await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [order.customer_id, order.id, 'You updated pending order MK-' + String(order.order_number).padStart(6, '0') + '. The shopkeeper will see your latest item list.'])
     await client.query('COMMIT')
     orderNumber = order.order_number
@@ -1060,7 +1137,7 @@ router.put('/orders/:id', requireAuth, orderMutationLimiter, async (req, res) =>
   } catch (error) {
     await client.query('ROLLBACK')
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
-    if (error.code === '42P01') return res.status(503).json({ error: 'Apply server/sql/migrations/20261130_customer_experience_features.sql before using these customer order features.' })
+    if (error.code === '42P01' || error.code === '42703') return res.status(503).json({ error: 'Apply server/sql/migrations/20261210_loyalty_points.sql before using loyalty points.' })
     throw error
   } finally { client.release() }
 })
@@ -1076,6 +1153,7 @@ router.post('/orders/:id/cancel', requireAuth, orderMutationLimiter, async (req,
       const items = await client.query('SELECT product_id,SUM(quantity)::numeric AS quantity FROM order_items WHERE order_id=$1 AND custom_request=false AND product_id IS NOT NULL GROUP BY product_id', [order.id])
       for (const item of items.rows) await client.query('UPDATE products SET stock=stock+$1,updated_at=now() WHERE id=$2', [item.quantity, item.product_id])
     }
+    await restoreLoyaltyReservation(client, order)
     await client.query("UPDATE orders SET status='cancelled',stock_deducted=false,updated_at=now() WHERE id=$1", [order.id])
     await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [order.customer_id, order.id, 'Order MK-' + String(order.order_number).padStart(6, '0') + ' was cancelled by you.'])
     await client.query('COMMIT')
@@ -1090,6 +1168,7 @@ router.post('/orders/:id/cancel', requireAuth, orderMutationLimiter, async (req,
     await client.query('ROLLBACK')
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
     if (error.code === '23514') return res.status(503).json({ error: 'Apply the order status update in server/sql/migrations/20261130_customer_experience_features.sql before cancelling orders.' })
+    if (error.code === '42P01' || error.code === '42703') return res.status(503).json({ error: 'Apply server/sql/migrations/20261210_loyalty_points.sql before using loyalty points.' })
     throw error
   } finally { client.release() }
 })
@@ -1104,7 +1183,19 @@ router.post('/orders/:id/collect', requireAuth, requireShopkeeper, pickupPinLimi
     if (!order) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Order not found.' }) }
     if (order.status !== 'ready') throw new ApiError(409, 'Only ready orders can be collected.')
     if (order.pickup_pin !== pickupPin) throw new ApiError(400, 'That 4-digit pickup PIN does not match.')
-    await client.query("UPDATE orders SET status='collected',updated_at=now() WHERE id=$1", [order.id])
+    const settings = await client.query('SELECT loyalty_enabled FROM store_settings WHERE id=1 FOR SHARE')
+    let earnedPoints = 0
+    let spendProgress = 0
+    if (settings.rows[0]?.loyalty_enabled) {
+      const account = await lockLoyaltyAccount(client, order.customer_id)
+      const eligibleSpend = roundMoney(Number(order.total) || 0)
+      const accumulatedSpend = roundMoney(Number(account.spend_progress || 0) + eligibleSpend)
+      earnedPoints = Math.floor(accumulatedSpend / 1000) * 25
+      spendProgress = roundMoney(accumulatedSpend - Math.floor(accumulatedSpend / 1000) * 1000)
+      await client.query('UPDATE loyalty_accounts SET points_balance=points_balance+$2,spend_progress=$3,updated_at=now() WHERE customer_id=$1', [order.customer_id, earnedPoints, spendProgress])
+      if (earnedPoints > 0) await client.query("INSERT INTO loyalty_ledger(customer_id,order_id,entry_type,points_change,eligible_spend) VALUES($1,$2,'earned',$3,$4)", [order.customer_id, order.id, earnedPoints, eligibleSpend])
+    }
+    await client.query("UPDATE orders SET status='collected',loyalty_earned_points=$2,updated_at=now() WHERE id=$1", [order.id, earnedPoints])
     await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [order.customer_id, order.id, 'Your order has been collected. Thank you!'])
     await client.query('COMMIT')
     schedulePushNotification(() => sendPushNotification([order.customer_id], {
@@ -1113,10 +1204,11 @@ router.post('/orders/:id/collect', requireAuth, requireShopkeeper, pickupPinLimi
       url: '/orders',
       tag: 'order-' + order.id + '-collected',
     }))
-    res.json({ id: order.id, status: 'collected' })
+    res.json({ id: order.id, status: 'collected', earnedPoints, spendProgress })
   } catch (error) {
     await client.query('ROLLBACK')
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    if (error.code === '42P01' || error.code === '42703') return res.status(503).json({ error: 'Apply server/sql/migrations/20261210_loyalty_points.sql before collecting orders with loyalty points.' })
     throw error
   } finally { client.release() }
 })
@@ -1156,6 +1248,7 @@ router.patch('/orders/:id/status', requireAuth, requireShopkeeper, async (req, r
       )
       for (const item of items.rows) await client.query('UPDATE products SET stock=stock+$1,updated_at=now() WHERE id=$2', [item.quantity, item.product_id])
     }
+    if (next === 'rejected') await restoreLoyaltyReservation(client, order)
     await client.query(
       "UPDATE orders SET status=$1,updated_at=now(),stock_deducted=CASE WHEN $1='rejected' THEN false ELSE stock_deducted END WHERE id=$2",
       [next, order.id],
@@ -1190,7 +1283,7 @@ router.patch('/order-items/:id/price', requireAuth, requireShopkeeper, async (re
     if (!item || !item.custom_request || item.price_confirmed || ['rejected','collected'].includes(item.status)) throw new ApiError(409, 'This requested item cannot be priced.')
     const line = Math.round(rate * Number(item.quantity) * 100) / 100
     await client.query('UPDATE order_items SET price=$1,line_total=$2,price_confirmed=true WHERE id=$3', [rate,line,item.id])
-    await client.query('UPDATE orders SET subtotal=(SELECT COALESCE(SUM(line_total),0) FROM order_items WHERE order_id=$1),total=(SELECT COALESCE(SUM(line_total),0) FROM order_items WHERE order_id=$1)-discount_amount,updated_at=now() WHERE id=$1', [item.oid])
+    await client.query('UPDATE orders SET subtotal=(SELECT COALESCE(SUM(line_total),0) FROM order_items WHERE order_id=$1),total=(SELECT COALESCE(SUM(line_total),0) FROM order_items WHERE order_id=$1)-discount_amount-loyalty_redeemed_points,updated_at=now() WHERE id=$1', [item.oid])
     await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [item.customer_id,item.oid,`Price confirmed for ${item.item_name}: ₹${rate.toFixed(2)} per ${item.unit}.`])
     await client.query('COMMIT')
     schedulePushNotification(() => sendPushNotification([item.customer_id], {
@@ -1291,8 +1384,9 @@ router.patch('/substitutions/:id', requireAuth, substitutionLimiter, async (req,
         : { rows: [{ quantity: 0 }] }
       if (Number(replacement.stock) < Number(item.quantity) + Number(existingDemand.rows[0].quantity)) throw new ApiError(409, 'The suggested replacement no longer has enough stock. Ask the shopkeeper to suggest another item.')
       const nextSubtotal = roundMoney(Number(order.subtotal || 0) - Number(item.line_total || 0) + Number(proposal.proposed_line_total))
-      const nextTotal = roundMoney(nextSubtotal - Number(order.discount_amount || 0))
-      if (nextTotal < 100) throw new ApiError(409, 'Approving this replacement would bring the order below the ₹100 minimum. Contact the shopkeeper to adjust the order.')
+      const preLoyaltyTotal = roundMoney(nextSubtotal - Number(order.discount_amount || 0))
+      const nextTotal = roundMoney(preLoyaltyTotal - Number(order.loyalty_redeemed_points || 0))
+      if (preLoyaltyTotal < 100) throw new ApiError(409, 'Approving this replacement would bring the order below the ₹100 minimum. Contact the shopkeeper to adjust the order.')
       if (order.stock_deducted) {
         await client.query('UPDATE products SET stock=stock+$1,updated_at=now() WHERE id=$2', [item.quantity, item.product_id])
         const reserved = await client.query('UPDATE products SET stock=stock-$1,updated_at=now() WHERE id=$2 AND active=true AND stock >= $1 RETURNING id', [item.quantity, proposal.proposed_product_id])
@@ -1306,7 +1400,7 @@ router.patch('/substitutions/:id', requireAuth, substitutionLimiter, async (req,
     }
     await client.query('UPDATE substitution_proposals SET status=$1,responded_at=now() WHERE id=$2', [response, proposal.id])
     const message = response === 'accepted'
-      ? 'You approved replacing ' + proposal.original_name + ' with ' + proposal.proposed_name + '. Your updated total is ₹' + (roundMoney(Number(order.subtotal || 0) - Number(item.line_total || 0) + Number(proposal.proposed_line_total) - Number(order.discount_amount || 0))).toFixed(2) + '.'
+      ? 'You approved replacing ' + proposal.original_name + ' with ' + proposal.proposed_name + '. Your updated total is ₹' + (roundMoney(Number(order.subtotal || 0) - Number(item.line_total || 0) + Number(proposal.proposed_line_total) - Number(order.discount_amount || 0) - Number(order.loyalty_redeemed_points || 0))).toFixed(2) + '.'
       : 'You declined the suggested replacement for ' + proposal.original_name + '. The shopkeeper will review the item.'
     await client.query('INSERT INTO customer_messages(customer_id,order_id,body) VALUES($1,$2,$3)', [order.customer_id, order.id, message])
     await client.query('COMMIT')
@@ -1510,3 +1604,4 @@ router.get('/reports/daily-sales', requireAuth, requireShopkeeper, async (req, r
   res.json({ date, orderCount: Number(summary.rows[0]?.order_count || 0), total: Number(summary.rows[0]?.total || 0), topItems: items.rows.map((item) => ({ ...item, quantity: Number(item.quantity), total: Number(item.total) })) })
 })
 export default router
+

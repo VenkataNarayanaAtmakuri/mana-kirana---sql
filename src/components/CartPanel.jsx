@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { ShoppingBasket, Trash2 } from 'lucide-react'
 import { formatMoney, formatQuantity, formatReadyTime } from '../data.js'
 import { getQuantityOptions } from '../data.js'
@@ -8,6 +9,9 @@ export default function CartPanel({
   total,
   discountAmount = 0,
   discountedTotal = total,
+  loyaltyWallet = null,
+  loyaltyPointsToRedeem = '',
+  onLoyaltyPointsChange,
   coupon = null,
   editOrderLabel = '',
   editOfferCode = '',
@@ -38,6 +42,7 @@ export default function CartPanel({
   liveMode = false,
   className = '',
 }) {
+  const loyaltyInputId = useId()
   return (
     <section className={`cart-panel ${className}`} aria-label="Your basket">
       <div className="cart-heading">
@@ -112,11 +117,23 @@ export default function CartPanel({
             {couponError && <p className="offer-code-error" role="alert">{couponError}</p>}
             {coupon && <p className="offer-code-applied" role="status">{coupon.code} · {coupon.discountPercent}% off <button type="button" onClick={onRemoveCoupon}>Remove</button></p>}
           </form>}
+          {liveMode && loyaltyWallet && !editOrderLabel && <section className="loyalty-redemption" aria-label="Loyalty points">
+            <div><strong>Loyalty points</strong><span>{loyaltyWallet?.pointsBalance || 0} available · 1 point = ₹1</span></div>
+            {loyaltyWallet?.programEnabled
+              ? <p>Earn 25 points for every ₹1,000 paid on collected orders.</p>
+              : <p>The shop has paused new points earning. Any points already in your wallet can still be used.</p>}
+            {(loyaltyWallet?.pointsBalance || 0) >= 50 ? <>
+              <label htmlFor={loyaltyInputId}>Use points <small>minimum 50</small></label>
+              <div className="loyalty-redemption-entry"><input id={loyaltyInputId} type="number" min="50" max={Math.min(loyaltyWallet.pointsBalance, Math.floor(discountedTotal))} step="1" inputMode="numeric" value={loyaltyPointsToRedeem} onChange={(event) => onLoyaltyPointsChange?.(event.target.value)} placeholder="e.g. 50" /><button className="btn" type="button" onClick={() => onLoyaltyPointsChange?.(String(Math.min(loyaltyWallet.pointsBalance, Math.floor(discountedTotal))))} disabled={discountedTotal < 50}>Use maximum</button></div>
+              {Number(loyaltyPointsToRedeem) > 0 && <small className="loyalty-redemption-applied">₹{Number(loyaltyPointsToRedeem).toFixed(0)} off · {formatMoney(Math.max(0, discountedTotal - Number(loyaltyPointsToRedeem)))} due at pickup</small>}
+            </> : <small>{loyaltyWallet?.programEnabled ? 'Collect ' + (50 - (loyaltyWallet?.pointsBalance || 0)) + ' more points to start redeeming.' : '50 points are needed to redeem; new points are paused right now.'}</small>}
+          </section>}
           <div className="bill-summary">
             <div><span>Confirmed items subtotal</span><strong>{formatMoney(total)}</strong></div>
             {discountAmount > 0 && <div className="bill-discount"><span>{editOrderLabel ? 'Existing offer discount' : 'Offer discount'} {(coupon?.code || (editOrderLabel && editOfferCode)) ? '(' + (coupon?.code || editOfferCode) + ')' : ''}</span><strong>−{formatMoney(discountAmount)}</strong></div>}
+            {Number(loyaltyPointsToRedeem) > 0 && <div className="bill-discount"><span>Loyalty points used</span><strong>−{formatMoney(Number(loyaltyPointsToRedeem))}</strong></div>}
             <div><span>Pickup</span><strong className="free-label">Free</strong></div>
-            <div className="bill-total"><span>{customItems.length ? 'Confirmed amount' : 'Estimated total'}</span><strong>{formatMoney(discountedTotal)}</strong></div>
+            <div className="bill-total"><span>{customItems.length ? 'Confirmed amount' : 'Estimated total'}</span><strong>{formatMoney(Math.max(0, discountedTotal - Number(loyaltyPointsToRedeem || 0)))}</strong></div>
             <p>{customItems.length ? 'Unlisted item prices are not included; settle the confirmed rate at the shop desk.' : 'Final weight of loose items may vary slightly at the store.'}</p>
           </div>
           {coupon && total < coupon.minimumOrder && <p className="minimum-order-warning" role="status">Add items to reach this offer’s ₹{formatMoney(coupon.minimumOrder)} minimum basket.</p>}
@@ -146,7 +163,7 @@ export default function CartPanel({
             <p className="checkout-phone-hint" id="alternate-pickup-hint">Add this if someone else may collect the order. The shopkeeper can see both numbers.</p>
             {!storeAcceptingOrders && <p className="store-closed-checkout" role="status">{storeStatus?.message || 'The shop is not accepting orders right now.'}</p>}
             <button className="place-order-button" type="submit" disabled={discountedTotal < minimumOrderValue || !storeAcceptingOrders || (coupon && total < coupon.minimumOrder)}>
-              {!storeAcceptingOrders ? 'Ordering is paused' : discountedTotal < minimumOrderValue ? <>Minimum is ₹{minimumOrderValue}</> : customItems.length ? <>{editOrderLabel ? 'Save order changes' : liveMode ? 'Place order' : 'Place demo order'} <span>{formatMoney(discountedTotal)} confirmed + price pending</span></> : <>{editOrderLabel ? 'Save order changes' : liveMode ? 'Place order' : 'Place demo order'} <span>{formatMoney(discountedTotal)}</span></>}
+              {!storeAcceptingOrders ? 'Ordering is paused' : discountedTotal < minimumOrderValue ? <>Minimum is ₹{minimumOrderValue}</> : customItems.length ? <>{editOrderLabel ? 'Save order changes' : liveMode ? 'Place order' : 'Place demo order'} <span>{formatMoney(Math.max(0, discountedTotal - Number(loyaltyPointsToRedeem || 0)))} due + price pending</span></> : <>{editOrderLabel ? 'Save order changes' : liveMode ? 'Place order' : 'Place demo order'} <span>{formatMoney(Math.max(0, discountedTotal - Number(loyaltyPointsToRedeem || 0)))}</span></>}
             </button>
             <p className="payment-footnote">{editOrderLabel ? 'You can edit this order only while it is still waiting for shopkeeper action. Payment remains due at pickup.' : customItems.length ? 'The shopkeeper will confirm requested-item prices and availability while preparing your order. Pay when collecting your groceries at the shop.' : liveMode ? 'The shopkeeper confirms availability while preparing your order. Pay when collecting your groceries at the shop.' : 'Demo orders do not process payments. Live orders are paid for when collected at the shop.'}</p>
           </form>
@@ -156,3 +173,4 @@ export default function CartPanel({
     </section>
   )
 }
+

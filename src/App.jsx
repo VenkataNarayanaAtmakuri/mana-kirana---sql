@@ -38,6 +38,7 @@ import {
   fetchPushSettings,
   fetchDailySales,
   fetchLiveCatalog,
+  fetchLiveLoyaltyWallet,
   fetchLiveOrders,
   fetchProfile,
   updateLiveProfile,
@@ -243,6 +244,8 @@ function App() {
   const [remoteCategories, setRemoteCategories] = useState([])
   const [offers, setOffers] = useState([])
   const [storeStatus, setStoreStatus] = useState(null)
+  const [loyaltyWallet, setLoyaltyWallet] = useState(null)
+  const [loyaltyPointsToRedeem, setLoyaltyPointsToRedeem] = useState('')
   const [couponCode, setCouponCode] = useState('')
   const [coupon, setCoupon] = useState(null)
   const [couponError, setCouponError] = useState('')
@@ -293,6 +296,11 @@ function App() {
     document.documentElement.dataset.theme = theme
     try { localStorage.setItem(THEME_PREFERENCE_KEY, theme) } catch { /* Theme still applies for this session. */ }
   }, [theme])
+
+  useEffect(() => {
+    setLoyaltyWallet(null)
+    setLoyaltyPointsToRedeem('')
+  }, [authUser?.id])
 
   function selectView(nextView) {
     setView(nextView)
@@ -481,14 +489,16 @@ function App() {
   const refreshLiveAccount = useCallback(async () => {
     if (!authUser) return
     const isShopkeeper = profile?.role === 'shopkeeper'
-    const [nextOrders, nextCustomerOrders, nextMessages] = await Promise.all([
+    const [nextOrders, nextCustomerOrders, nextMessages, nextWallet] = await Promise.all([
       fetchLiveOrders(isShopkeeper ? 'shopkeeper' : 'customer'),
       isShopkeeper ? fetchLiveOrders('customer') : Promise.resolve(null),
       fetchCustomerMessages(),
+      fetchLiveLoyaltyWallet().catch(() => null),
     ])
     setOrders(nextOrders)
     setCustomerOrders(isShopkeeper ? nextCustomerOrders : nextOrders)
     setCustomerMessages(nextMessages)
+    setLoyaltyWallet(nextWallet)
   }, [authUser, profile?.role])
 
   useEffect(() => {
@@ -834,6 +844,21 @@ function App() {
     } catch (error) { setLiveError(error.message); setNotice('Could not save store hours: ' + error.message); return false }
   }
 
+  async function saveLoyaltySettings(enabled) {
+    try {
+      await updateLiveStoreSettings({ loyaltyEnabled: enabled })
+      await Promise.all([refreshLiveCatalog(), refreshLiveAccount()])
+      setNotice(enabled
+        ? 'Loyalty points are on. Customers earn points after collected orders.'
+        : 'Loyalty points are off. Customers can still redeem points they already have.')
+      return true
+    } catch (error) {
+      setLiveError(error.message)
+      setNotice('Could not update loyalty settings: ' + error.message)
+      return false
+    }
+  }
+
   async function saveStoreContact(details) {
     try {
       await updateLiveStoreContact(details)
@@ -1085,6 +1110,7 @@ function App() {
     setCustomItems(nextCustomItems)
     removeCoupon()
     setEditingOrderId(order.dbId)
+    setLoyaltyPointsToRedeem('')
     setEditingOrderLabel(order.id)
     setEditingDiscountAmount(Number(order.discountAmount) || 0)
     setEditingOfferCode(order.offerCode || '')
@@ -1097,6 +1123,7 @@ function App() {
 
   function stopEditingOrder() {
     setEditingOrderId('')
+    setLoyaltyPointsToRedeem('')
     setEditingOrderLabel('')
     setEditingDiscountAmount(0)
     setEditingOfferCode('')
@@ -1285,6 +1312,15 @@ function App() {
       setNotice('Add more items so the order remains at least ₹100 after the offer.')
       return
     }
+    const pointsToRedeem = editingOrderId ? 0 : Number(loyaltyPointsToRedeem || 0)
+    const pointsBalance = Number(loyaltyWallet?.pointsBalance || 0)
+    if (!Number.isSafeInteger(pointsToRedeem) || pointsToRedeem < 0
+      || (pointsToRedeem > 0 && (pointsToRedeem < 50 || pointsToRedeem > pointsBalance || pointsToRedeem > discountedTotal))) {
+      setNotice(pointsToRedeem > 0 && pointsToRedeem < 50
+        ? 'Use at least 50 loyalty points at a time.'
+        : 'Check your loyalty points balance and the amount due after offers.')
+      return
+    }
     if (supabaseConfigured && !authUser) {
       setAuthDialogRole('customer')
       setShowAuthDialog(true)
@@ -1320,6 +1356,7 @@ function App() {
           channel,
           payment: 'pickup',
           offerCode: coupon?.code || '',
+          loyaltyPointsToRedeem: pointsToRedeem,
           items: [
             ...cartItems.map((item) => ({ product_id: item.id, name: item.name, emoji: item.emoji, quantity: item.quantity, unit: item.unit, price: item.price, line_total: Math.round(item.price * item.quantity * 100) / 100, custom: false, price_confirmed: true })),
             ...customItems.map((item) => ({ product_id: null, order_item_id: item.orderItemId || null, name: item.name, emoji: '📝', quantity: item.quantity, unit: item.unit, price: null, line_total: null, custom: true, price_confirmed: false })),
@@ -1361,6 +1398,7 @@ function App() {
         setAlternatePickupPhone('')
         removeCoupon()
         setEditingOrderId('')
+        setLoyaltyPointsToRedeem('')
         setEditingOrderLabel('')
         setEditingDiscountAmount(0)
         setEditingOfferCode('')
@@ -1554,6 +1592,9 @@ function App() {
       total: cartTotal,
       discountAmount: activeDiscountAmount,
       discountedTotal,
+      loyaltyWallet,
+      loyaltyPointsToRedeem,
+      onLoyaltyPointsChange: setLoyaltyPointsToRedeem,
       coupon,
       editOrderLabel: editingOrderLabel,
       editOfferCode: editingOfferCode,
@@ -1566,7 +1607,7 @@ function App() {
       storeStatus,
       storeAcceptingOrders: !supabaseConfigured || storeStatus?.acceptingOrders === true,
       onChange: changeFromCart,
-      onClear: () => { setCart({}); setCustomItems([]); setSuccessOrderId(''); removeCoupon() },
+      onClear: () => { setCart({}); setCustomItems([]); setSuccessOrderId(''); setLoyaltyPointsToRedeem(''); removeCoupon() },
       onRemoveCustomItem: removeCustomItem,
       customerName,
       onNameChange: setCustomerName,
@@ -1607,7 +1648,7 @@ function App() {
           profileLoading
             ? <section className="access-gate"><h2>Checking account access…</h2><p>Please wait while the selected profile loads.</p></section>
             : !supabaseConfigured || profile?.role === 'shopkeeper'
-              ? <Dashboard orders={visibleOrders} products={products} categories={categories} onAddCategory={addCategory} onRemoveCategory={removeCategory} onUpdateOrder={updateOrder} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onSetRequestedItemRate={setRequestedItemRate} onProposeSubstitution={sendSubstitutionProposal} substitutionBusyId={substitutionBusyId} onResetSamples={resetSamples} onSaveProduct={saveProduct} onUploadProductImage={uploadProductImage} onRemoveProductImage={removeProductImage} onAddProduct={addProduct} onRemoveProduct={removeProduct} liveMode={supabaseConfigured} realtimeConnected={realtimeConnected} shopkeeperName={profile?.full_name || (supabaseConfigured ? 'Shopkeeper' : 'Ramesh')} notificationEnabled={notificationsEnabled} notificationPermission={notificationPermission} pushConfigured={pushConfigured} onToggleNotifications={toggleOrderNotifications} onLoadDailySales={fetchDailySales} onLoadRestock={fetchRestockSuggestions} offers={offers} storeStatus={storeStatus} onCreateOffer={createOffer} onToggleOffer={toggleOffer} onDeleteOffer={deleteOffer} onSaveStoreSettings={saveStoreSettings} onSaveStoreContact={saveStoreContact} onExportReport={exportReport} />
+              ? <Dashboard orders={visibleOrders} products={products} categories={categories} onAddCategory={addCategory} onRemoveCategory={removeCategory} onUpdateOrder={updateOrder} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onSetRequestedItemRate={setRequestedItemRate} onProposeSubstitution={sendSubstitutionProposal} substitutionBusyId={substitutionBusyId} onResetSamples={resetSamples} onSaveProduct={saveProduct} onUploadProductImage={uploadProductImage} onRemoveProductImage={removeProductImage} onAddProduct={addProduct} onRemoveProduct={removeProduct} liveMode={supabaseConfigured} realtimeConnected={realtimeConnected} shopkeeperName={profile?.full_name || (supabaseConfigured ? 'Shopkeeper' : 'Ramesh')} notificationEnabled={notificationsEnabled} notificationPermission={notificationPermission} pushConfigured={pushConfigured} onToggleNotifications={toggleOrderNotifications} onLoadDailySales={fetchDailySales} onLoadRestock={fetchRestockSuggestions} offers={offers} storeStatus={storeStatus} onCreateOffer={createOffer} onToggleOffer={toggleOffer} onDeleteOffer={deleteOffer} onSaveStoreSettings={saveStoreSettings} onSaveLoyaltySettings={saveLoyaltySettings} onSaveStoreContact={saveStoreContact} onExportReport={exportReport} />
              : <section className="access-gate">
                <h1>Shopkeeper access</h1>
                <p>{!authUser
@@ -1632,7 +1673,7 @@ function App() {
               <p className="muted">Review orders placed from this account. Delete buttons are available for collected orders.</p>
             </div>
             {profileLoading ? <div className="empty-results"><strong>Loading your orders…</strong></div> : (profile?.role === 'customer' || profile?.role === 'shopkeeper')
-              ? <CustomerOrderHistory orders={visibleOrders} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onReorderOrder={reorderCollectedOrder} onEditOrder={beginEditPendingOrder} onCancelOrder={cancelPendingOrder} onRespondSubstitution={answerSubstitution} substitutionBusyId={substitutionBusyId} onSaveRating={savePickupRating} ratingBusyId={ratingBusyId} liveMode={supabaseConfigured} />
+              ? <CustomerOrderHistory orders={visibleOrders} loyaltyWallet={loyaltyWallet} onDeleteOrder={deleteOrder} deletingOrderId={deletingOrderId} onReorderOrder={reorderCollectedOrder} onEditOrder={beginEditPendingOrder} onCancelOrder={cancelPendingOrder} onRespondSubstitution={answerSubstitution} substitutionBusyId={substitutionBusyId} onSaveRating={savePickupRating} ratingBusyId={ratingBusyId} liveMode={supabaseConfigured} />
               : <section className="access-gate"><h2>Sign in to view order history</h2><p>Sign in to see orders placed from this account.</p><button className="btn primary" type="button" onClick={() => { setAuthDialogRole('customer'); setShowAuthDialog(true) }}>Sign in as Customer</button></section>}
           </section>
         ) : (
@@ -1796,3 +1837,4 @@ function App() {
 }
 
 export default App
+

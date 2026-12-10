@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS store_settings (
   contact_phone text NOT NULL DEFAULT '+917032946299',
   contact_address text NOT NULL DEFAULT '',
   maps_url text NOT NULL DEFAULT 'https://maps.app.goo.gl/AaYVR9dbwqkwm7H29',
+  loyalty_enabled boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO store_settings(id) VALUES(1) ON CONFLICT(id) DO NOTHING;
@@ -80,12 +81,31 @@ CREATE TABLE IF NOT EXISTS orders (
   stock_deducted boolean NOT NULL DEFAULT false,
   payment_method text NOT NULL CHECK(payment_method IN ('pickup','upi_demo')),
   subtotal numeric(12,2) NOT NULL DEFAULT 0, discount_amount numeric(12,2) NOT NULL DEFAULT 0, offer_code text,
-  total numeric(12,2) NOT NULL CHECK(total >= 100), estimated_ready_at timestamptz NOT NULL,
+  loyalty_redeemed_points integer NOT NULL DEFAULT 0 CHECK(loyalty_redeemed_points >= 0),
+  loyalty_earned_points integer NOT NULL DEFAULT 0 CHECK(loyalty_earned_points >= 0),
+  total numeric(12,2) NOT NULL CHECK(total >= 0), estimated_ready_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS orders_customer_created_idx ON orders(customer_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS orders_queue_idx ON orders(estimated_ready_at) WHERE status IN ('pending','preparing');
 CREATE INDEX IF NOT EXISTS orders_collected_updated_idx ON orders(updated_at) WHERE status='collected';
+CREATE TABLE IF NOT EXISTS loyalty_accounts (
+  customer_id uuid PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+  points_balance integer NOT NULL DEFAULT 0 CHECK(points_balance >= 0),
+  spend_progress numeric(12,2) NOT NULL DEFAULT 0 CHECK(spend_progress >= 0 AND spend_progress < 1000),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS loyalty_ledger (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  customer_id uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  order_id uuid REFERENCES orders(id) ON DELETE SET NULL,
+  entry_type text NOT NULL CHECK(entry_type IN ('redeemed','restored','earned')),
+  points_change integer NOT NULL CHECK(points_change <> 0),
+  eligible_spend numeric(12,2) NOT NULL DEFAULT 0 CHECK(eligible_spend >= 0),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE(order_id, entry_type)
+);
+CREATE INDEX IF NOT EXISTS loyalty_ledger_customer_created_idx ON loyalty_ledger(customer_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS order_items (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), order_id uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   product_id uuid REFERENCES products(id) ON DELETE SET NULL, item_name text NOT NULL, emoji text NOT NULL DEFAULT '🛍️',
@@ -111,3 +131,4 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   UNIQUE(profile_id, endpoint)
 );
 -- Security: all access is through the Express API. Do not expose this DB directly to browsers.
+
