@@ -53,9 +53,12 @@ For an existing database, apply each migration once, in filename order, before d
 7. `server/sql/migrations/20261110_security_hardening.sql` — creates shared rate-limit/session tables and tracks which orders already deducted stock. Apply before deploying; it preserves the old app’s stock behavior during rollout.
 8. `server/sql/migrations/20261110_finalize_stock_tracking_default.sql` — sets the stock tracking default for the new API. Apply only after the new API is deployed.
 9. `server/sql/migrations/20261129_web_push_subscriptions.sql` — stores each signed-in account's browser push subscription.
+10. `server/sql/migrations/20261130_customer_experience_features.sql` — adds substitutions, back-in-stock alerts, order ratings, and cancellation support.
+11. `server/sql/migrations/20261210_loyalty_points.sql` — adds the shopkeeper-controlled loyalty program, customer point wallets, and order redemption tracking.
 
 Apply migrations 1–7 before deployment, then apply migration 8 after the new API is live.
 Apply migration 9 before configuring VAPID keys or enabling background order alerts.
+Apply migration 10 before deploying customer experience features, and migration 11 before deploying loyalty points.
 
 For a new database, run the current `server/sql/schema.sql` once instead of applying these migrations. Do not run the fresh-database schema against an existing database.
 
@@ -192,3 +195,4 @@ The original Supabase project and its data are untouched. Keep the old ZIP and S
 Mana Kirana can be installed from its website as a home-screen app. Open the site in a supported browser and choose **Install app**. On iPhone or iPad, open the site in Safari, tap **Share**, then choose **Add to Home Screen**.
 
 The installed app uses the same live catalogue, account, and order pages as the website. An internet connection is needed for current prices, stock checks, sign-in, and orders; order or account data is not cached for offline use.
+

@@ -2975,3 +2975,32 @@ button:active:not(:disabled) { transform: translateY(1px); }
   .mobile-cart-drawer .cart-panel { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   .mobile-cart-drawer .cart-items { max-height: none; overflow: visible; }
 }
+
+.loyalty-program-panel, .customer-loyalty-wallet { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.loyalty-program-details { display: grid; gap: 5px; padding: 11px; border-radius: 9px; color: var(--muted); background: var(--surface-2); font-size: 12px; }
+.loyalty-program-details strong { color: var(--ink); font-size: 14px; }
+.loyalty-program-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.loyalty-redemption { display: grid; gap: 7px; padding: 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.loyalty-redemption > div:first-child, .customer-loyalty-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.loyalty-redemption > div:first-child strong, .customer-loyalty-heading > div strong, .customer-loyalty-heading > strong { color: var(--ink); font-size: 13px; }
+.loyalty-redemption > div:first-child span, .loyalty-redemption p, .loyalty-redemption small, .customer-loyalty-wallet p, .customer-loyalty-wallet > small { margin: 0; color: var(--muted); font-size: 11px; }
+.loyalty-redemption > label { color: var(--muted); font-size: 11px; font-weight: 700; }
+.loyalty-redemption > label small { margin-left: 4px; }
+.loyalty-redemption-entry { display: flex; flex-wrap: wrap; gap: 7px; }
+.loyalty-redemption-entry input { flex: 1 1 100px; min-width: 0; min-height: 36px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--surface); font: inherit; }
+.loyalty-redemption-entry .btn { min-height: 36px; }
+.loyalty-redemption-applied { color: var(--primary) !important; font-weight: 700; }
+.customer-loyalty-wallet { gap: 8px; background: var(--surface-2); }
+.customer-loyalty-heading > div { display: grid; gap: 2px; }
+.customer-loyalty-heading > div span { color: var(--muted); font-size: 11px; }
+.customer-loyalty-heading > strong { padding: 5px 9px; border-radius: 999px; color: var(--primary); background: var(--surface); }
+.loyalty-progress { height: 7px; overflow: hidden; border-radius: 999px; background: var(--line); }
+.loyalty-progress span { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
+.loyalty-activity { border-top: 1px solid var(--line); padding-top: 7px; }
+.loyalty-activity summary { color: var(--ink); font-size: 11px; font-weight: 700; cursor: pointer; }
+.loyalty-activity ul { display: grid; gap: 5px; margin: 8px 0 0; padding: 0; list-style: none; }
+.loyalty-activity li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 10px; color: var(--muted); font-size: 11px; }
+.loyalty-activity .points-added, .customer-order-loyalty-earned { color: var(--primary); }
+.loyalty-activity .points-used { color: var(--muted); }
+.customer-order-loyalty-earned { margin: -4px 0 7px; font-size: 12px; font-weight: 700; }
+

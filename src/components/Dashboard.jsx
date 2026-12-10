@@ -129,7 +129,7 @@ function OrderCard({ order, onUpdate, onDeleteOrder, deletingOrderId, onSetReque
         </form>
       )}
       <div className="order-card-bottom">
-        <div><span>{order.payment}</span><strong>{formatMoney(order.total)}</strong>{order.discountAmount > 0 && <small className="order-total-note">Subtotal {formatMoney(order.subtotal)} · offer {order.offerCode} saved {formatMoney(order.discountAmount)}</small>}{unpricedCount > 0 && <small className="order-total-note">Confirmed subtotal · {unpricedCount} requested {unpricedCount === 1 ? 'item' : 'items'} awaiting rate</small>}</div>
+        <div><span>{order.payment}</span><strong>{formatMoney(order.total)}</strong>{order.discountAmount > 0 && <small className="order-total-note">Subtotal {formatMoney(order.subtotal)} · offer {order.offerCode} saved {formatMoney(order.discountAmount)}</small>}{order.loyaltyRedeemedPoints > 0 && <small className="order-total-note">Customer used {order.loyaltyRedeemedPoints} loyalty points · ₹{order.loyaltyRedeemedPoints} off</small>}{order.status === 'collected' && order.loyaltyEarnedPoints > 0 && <small className="order-total-note">Customer earned {order.loyaltyEarnedPoints} points</small>}{unpricedCount > 0 && <small className="order-total-note">Confirmed subtotal · {unpricedCount} requested {unpricedCount === 1 ? 'item' : 'items'} awaiting rate</small>}</div>
         {(primaryAction || order.status === 'collected' || order.status === 'rejected' || order.status === 'cancelled') && (
           <div className="order-actions">
             {primaryAction && (order.status !== 'ready' || !liveMode) && (
@@ -573,6 +573,36 @@ function StoreHoursPanel({ storeStatus, onSave }) {
   )
 }
 
+function LoyaltyProgramPanel({ storeStatus, onSave }) {
+  const [enabled, setEnabled] = useState(Boolean(storeStatus?.loyaltyEnabled))
+  const [dirty, setDirty] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!dirty) setEnabled(Boolean(storeStatus?.loyaltyEnabled))
+  }, [storeStatus?.loyaltyEnabled, dirty])
+  async function submit(event) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    const saved = await onSave(enabled)
+    if (saved) setDirty(false)
+    else setError('Could not save the loyalty setting. Check the message at the top of the page.')
+    setBusy(false)
+  }
+  return (
+    <section className="loyalty-program-panel" aria-label="Loyalty points settings">
+      <div className="store-hours-heading"><div><h2>Loyalty points</h2><p>Choose whether customers earn rewards on collected orders.</p></div><span className={'store-status-pill ' + (enabled ? 'is-open' : 'is-closed')}>{enabled ? 'On' : 'Off'}</span></div>
+      <div className="loyalty-program-details"><strong>25 points for every ₹1,000 spent</strong><span>Spending carries forward between collected orders. 1 point = ₹1, and customers can redeem from 50 points.</span><span>Points are earned after collection. Turning the scheme off pauses new earning; customers keep and can redeem points they already have.</span></div>
+      <form className="loyalty-program-actions" onSubmit={submit}>
+        <button className="btn" type="button" aria-pressed={enabled} onClick={() => { setEnabled((value) => !value); setDirty(true) }}>{enabled ? 'Turn scheme off' : 'Turn scheme on'}</button>
+        <button className="btn primary" type="submit" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save loyalty setting'}</button>
+      </form>
+      {error && <p className="inventory-error" role="alert">{error}</p>}
+    </section>
+  )
+}
+
 function OfferManager({ offers, onCreateOffer, onToggleOffer, onDeleteOffer }) {
   const [title, setTitle] = useState('')
   const [code, setCode] = useState('')
@@ -664,7 +694,7 @@ function CategoryManager({ categories, onAddCategory, onRemoveCategory }) {
   )
 }
 
-export default function Dashboard({ orders, products, categories, onAddCategory, onRemoveCategory, onUpdateOrder, onSetRequestedItemRate, onDeleteOrder, deletingOrderId = '', onProposeSubstitution, substitutionBusyId = '', onResetSamples, onSaveProduct, onAddProduct, onRemoveProduct, liveMode = false, realtimeConnected = false, shopkeeperName = 'Ramesh', notificationEnabled = false, notificationPermission = 'unsupported', pushConfigured = false, onToggleNotifications, onLoadDailySales, onLoadRestock, offers = [], storeStatus = null, onCreateOffer, onToggleOffer, onDeleteOffer, onSaveStoreSettings, onSaveStoreContact, onUploadProductImage, onRemoveProductImage, onExportReport }) {
+export default function Dashboard({ orders, products, categories, onAddCategory, onRemoveCategory, onUpdateOrder, onSetRequestedItemRate, onDeleteOrder, deletingOrderId = '', onProposeSubstitution, substitutionBusyId = '', onResetSamples, onSaveProduct, onAddProduct, onRemoveProduct, liveMode = false, realtimeConnected = false, shopkeeperName = 'Ramesh', notificationEnabled = false, notificationPermission = 'unsupported', pushConfigured = false, onToggleNotifications, onLoadDailySales, onLoadRestock, offers = [], storeStatus = null, onCreateOffer, onToggleOffer, onDeleteOffer, onSaveStoreSettings, onSaveLoyaltySettings, onSaveStoreContact, onUploadProductImage, onRemoveProductImage, onExportReport }) {
   const [filter, setFilter] = useState('all')
   const [section, setSection] = useState('orders')
   const [inventorySearch, setInventorySearch] = useState('')
@@ -749,9 +779,11 @@ export default function Dashboard({ orders, products, categories, onAddCategory,
         </div>
       </section> : <section className="store-tools-section">
         <StoreHoursPanel storeStatus={storeStatus} onSave={onSaveStoreSettings} />
+        {liveMode && <LoyaltyProgramPanel storeStatus={storeStatus} onSave={onSaveLoyaltySettings} />}
         <StoreContactPanel storeStatus={storeStatus} onSave={onSaveStoreContact} />
         <OfferManager offers={offers} onCreateOffer={onCreateOffer} onToggleOffer={onToggleOffer} onDeleteOffer={onDeleteOffer} />
       </section>}
     </section>
   )
 }
+

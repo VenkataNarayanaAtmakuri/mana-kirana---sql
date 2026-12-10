@@ -34,10 +34,20 @@ function receiptText(order) {
   ]
   if (order.offerCode) lines.push('Offer: ' + order.offerCode)
   if (order.discountAmount > 0) lines.push('Discount: −' + formatMoney(order.discountAmount))
+  if (order.loyaltyRedeemedPoints > 0) lines.push('Loyalty points used: ' + order.loyaltyRedeemedPoints + ' (₹' + order.loyaltyRedeemedPoints + ')')
+  if (order.loyaltyEarnedPoints > 0) lines.push('Loyalty points earned: ' + order.loyaltyEarnedPoints)
   if (order.items.some((item) => item.lineTotal == null)) lines.push('Unpriced item requests are not included in this confirmed total.')
   lines.push('Confirmed total: ' + formatMoney(order.total))
   lines.push('Payment option: ' + (order.payment || 'Pay at pickup'))
   return lines.join('\n')
+}
+
+function loyaltyActivityLabel(entry) {
+  if (entry.type === 'earned') return 'Earned after collection'
+  if (entry.type === 'restored') return 'Points restored'
+  if (entry.pointsRestored) return ['pending', 'preparing'].includes(entry.orderStatus) ? 'Returned after order edit' : 'Returned after order ended'
+  if (['cancelled', 'rejected'].includes(entry.orderStatus)) return 'Released after order ended'
+  return entry.orderStatus === 'collected' ? 'Redeemed' : 'Reserved for order'
 }
 
 function PickupRating({ order, busy, onSave }) {
@@ -79,7 +89,7 @@ function SubstitutionUpdates({ order, busyId, onRespond }) {
   </section>
 }
 
-export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOrderId, onReorderOrder, onEditOrder, onCancelOrder, onRespondSubstitution, substitutionBusyId, onSaveRating, ratingBusyId, liveMode = false }) {
+export default function CustomerOrderHistory({ orders, loyaltyWallet = null, onDeleteOrder, deletingOrderId, onReorderOrder, onEditOrder, onCancelOrder, onRespondSubstitution, substitutionBusyId, onSaveRating, ratingBusyId, liveMode = false }) {
   const [spendPeriod, setSpendPeriod] = useState('month')
   const [spending, setSpending] = useState(null)
   const [spendingLoading, setSpendingLoading] = useState(true)
@@ -148,6 +158,8 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
                 <SubstitutionUpdates order={order} busyId={substitutionBusyId} onRespond={onRespondSubstitution} />
                 {order.status === 'ready' && /^\d{4}$/.test(String(order.pickupPin || '')) && <div className="customer-pickup-pin customer-history-pickup-pin"><span>Show this 4-digit PIN at pickup</span><strong>{order.pickupPin}</strong></div>}
                 {order.discountAmount > 0 && <p className="customer-order-discount">{order.offerCode} saved {formatMoney(order.discountAmount)} on this order.</p>}
+                {order.loyaltyRedeemedPoints > 0 && <p className="customer-order-discount">Used {order.loyaltyRedeemedPoints} loyalty points · ₹{order.loyaltyRedeemedPoints} off.</p>}
+                {order.status === 'collected' && order.loyaltyEarnedPoints > 0 && <p className="customer-order-loyalty-earned">Earned {order.loyaltyEarnedPoints} loyalty points.</p>}
                 <div className="customer-order-bottom">
                   <time dateTime={order.createdAt}>{formatReadyTime(order.createdAt)}</time>
                   <strong>{formatMoney(order.total)}</strong>
@@ -187,7 +199,9 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
                       <div className="digital-receipt-totals">
                         <div><span>Subtotal</span><strong>{formatMoney(order.subtotal ?? order.total)}</strong></div>
                         {order.discountAmount > 0 && <div><span>Discount {order.offerCode ? '(' + order.offerCode + ')' : ''}</span><strong>−{formatMoney(order.discountAmount)}</strong></div>}
+                        {order.loyaltyRedeemedPoints > 0 && <div><span>Loyalty points used</span><strong>−{formatMoney(order.loyaltyRedeemedPoints)}</strong></div>}
                         <div><span>Order total</span><strong>{formatMoney(order.total)}</strong></div>
+                        {order.loyaltyEarnedPoints > 0 && <div><span>Loyalty points earned</span><strong>{order.loyaltyEarnedPoints}</strong></div>}
                       </div>
                       {order.items.some((item) => item.lineTotal == null) && <p className="customer-spend-note">Unpriced requests are not included in this confirmed total.</p>}
                       <div className="digital-receipt-actions">
@@ -206,6 +220,15 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
       ) : (
         <p className="customer-order-empty">Orders you place will appear here.</p>
       )}
+      {liveMode && loyaltyWallet && <section className="customer-loyalty-wallet" aria-label="Loyalty wallet">
+        <div className="customer-loyalty-heading"><div><strong>Loyalty wallet</strong><span>1 point is worth ₹1</span></div><strong>{loyaltyWallet.pointsBalance} points</strong></div>
+        <p>{loyaltyWallet.programEnabled
+          ? 'Earn 25 points for each ₹1,000 paid on collected orders. Partial spend carries forward; points are credited after pickup.'
+          : 'The shop has paused new point earning. Your existing balance remains available to redeem.'}</p>
+        {loyaltyWallet.programEnabled && <div className="loyalty-progress" role="progressbar" aria-label="Spending carried toward next loyalty reward" aria-valuemin="0" aria-valuemax="1000" aria-valuenow={Number(loyaltyWallet.spendProgress || 0)}><span style={{ width: Math.min(100, Number(loyaltyWallet.spendProgress || 0) / 10) + '%' }} /></div>}
+        {loyaltyWallet.programEnabled && <small>₹{Number(loyaltyWallet.spendProgress || 0).toFixed(0)} of eligible spending toward your next 25 points. Redeem from 50 points.</small>}
+        {loyaltyWallet.entries?.length > 0 && <details className="loyalty-activity"><summary>Recent points activity</summary><ul>{loyaltyWallet.entries.map((entry) => <li key={entry.id}><span>{loyaltyActivityLabel(entry)}{entry.orderNumber ? ' · MK-' + String(entry.orderNumber).padStart(6, '0') : ''}</span><strong className={entry.pointsChange > 0 ? 'points-added' : 'points-used'}>{entry.pointsChange > 0 ? '+' : ''}{entry.pointsChange} points</strong></li>)}</ul></details>}
+      </section>}
       <section className="customer-spend-summary" aria-label="Spending summary">
         <div className="customer-spend-heading">
           <div><strong>Grocery spending</strong><span>Recorded totals for collected orders</span></div>
@@ -225,3 +248,4 @@ export default function CustomerOrderHistory({ orders, onDeleteOrder, deletingOr
     </section>
   )
 }
+
