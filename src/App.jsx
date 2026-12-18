@@ -175,6 +175,7 @@ function SiteFooter() {
         </div>
         <nav aria-label="Information and contact links">
           <a href="/about/">About</a>
+          <a href="/#faq">FAQs</a>
           <a href="/contact/">Contact</a>
           <a href="https://wa.me/917032946299" target="_blank" rel="noreferrer">WhatsApp</a>
         </nav>
@@ -298,6 +299,35 @@ function App() {
   }, [theme])
 
   useEffect(() => {
+    if (!storeStatus) return
+    const schemaElement = document.getElementById('business-schema')
+    if (!schemaElement) return
+    try {
+      const schema = JSON.parse(schemaElement.textContent || '{}')
+      if (storeStatus.storeName) schema.name = storeStatus.storeName
+      if (storeStatus.contactPhone) schema.telephone = storeStatus.contactPhone
+      if (storeStatus.contactAddress?.trim()) schema.address = storeStatus.contactAddress.trim()
+      else delete schema.address
+      if (storeStatus.mapsUrl) {
+        const mapUrl = new URL(storeStatus.mapsUrl)
+        if (mapUrl.protocol === 'https:' && ['maps.app.goo.gl', 'maps.google.com', 'google.com', 'www.google.com'].includes(mapUrl.hostname.toLowerCase())) {
+          schema.hasMap = mapUrl.toString()
+        }
+      }
+      const weekdayNames = { mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' }
+      const openingHours = Object.entries(weekdayNames).flatMap(([day, name]) => {
+        const hours = storeStatus.hours?.[day]
+        return hours && !hours.closed && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hours.open) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hours.close)
+          ? [{ '@type': 'OpeningHoursSpecification', dayOfWeek: 'https://schema.org/' + name, opens: hours.open, closes: hours.close }]
+          : []
+      })
+      if (openingHours.length) schema.openingHoursSpecification = openingHours
+      else delete schema.openingHoursSpecification
+      schemaElement.textContent = JSON.stringify(schema)
+    } catch { /* Keep the static business details if the live settings are unavailable. */ }
+  }, [storeStatus])
+
+  useEffect(() => {
     setLoyaltyWallet(null)
     setLoyaltyPointsToRedeem('')
   }, [authUser?.id])
@@ -316,6 +346,10 @@ function App() {
     const handlePopState = () => setView(getInitialView())
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  useEffect(() => {
+    if (window.location.hash === '#faq') document.getElementById('faq')?.scrollIntoView()
   }, [])
 
   useEffect(() => {
@@ -1631,6 +1665,7 @@ function App() {
       <AppHeader view={view} onViewChange={selectView} itemCount={itemCount} pendingCount={pendingCount} authUser={authUser} profileRole={profile?.role} theme={theme} onToggleTheme={() => setTheme((currentTheme) => currentTheme === 'dark' ? 'light' : 'dark')} onCustomerSignIn={() => { setAuthDialogRole('customer'); setShowAuthDialog(true) }} onShopkeeperSignIn={() => { setAuthDialogRole('shopkeeper'); setShowAuthDialog(true) }} onEditProfile={() => setShowEditProfileDialog(true)} onChangePassword={() => setShowChangePasswordDialog(true)} onAddAccount={() => setShowAccountSwitcherDialog(true)} onSwitchAccount={handleAccountSwitch} accountSwitchBusy={accountSwitchBusy} onSignOut={() => { setSignOutError(''); setShowSignOutDialog(true) }} />
       {notice && <div className="toast" role="status"><Check size={16} />{notice}<button type="button" onClick={() => setNotice('')} aria-label="Dismiss message">×</button></div>}
       <main className="wrap">
+        {view === 'shop' && <p className="answer-first-copy">Mana Kirana is the online grocery catalogue and pickup ordering service for Venkata Kusuma Haranth General Stores. Browse listed products and prices, request unlisted items, then collect your order at the shop.</p>}
         {supabaseConfigured ? <p className="note live-note"><span className={"store-status-dot" + (realtimeConnected ? "" : " is-connecting")} aria-hidden="true" /><strong>Venkata Kusuma Haranth General Stores</strong><span>{realtimeConnected ? 'Live prices and availability' : 'Connecting to live prices'}</span></p> : <p className="note"><strong>Sample catalogue.</strong> Orders and changes stay in this browser only.</p>}
         {liveError && <p className="live-error" role="alert">{liveError}</p>}
         {authUser && view === 'shop' && (customerWelcome || profile?.role === 'shopkeeper') && (
@@ -1682,7 +1717,7 @@ function App() {
               <div className="store-hero-copy">
                 <span className="store-hero-kicker">YOUR NEIGHBOURHOOD KIRANA</span>
                 <h1>Everyday groceries, made easier.</h1>
-                <p>Shop trusted essentials from Venkata Kusuma Haranth General Stores, then pick them up at a time that works for you.</p>
+                <p>Add groceries to your basket, place your order, and visit the shop once it is ready.</p>
                 <a className="store-hero-cta" href="#shop-products">Browse groceries <ArrowRight size={17} /></a>
               </div>
               <div className="store-hero-art" aria-hidden="true"><span className="store-hero-orbit" /><span className="store-hero-bag">🛍️</span><span className="store-hero-tag">LOCAL<br />PICKUP</span></div>
@@ -1751,6 +1786,17 @@ function App() {
               </details>
               {supabaseConfigured && authUser && <OrderNotificationControl enabled={notificationsEnabled} permission={notificationPermission} pushConfigured={pushConfigured} onToggle={toggleOrderNotifications} />}
             </div>
+            <section className="public-faq" id="faq" aria-labelledby="public-faq-heading">
+              <div className="public-faq-heading"><p className="eyebrow">ORDERING AT MANA KIRANA</p><h2 id="public-faq-heading">Frequently asked questions</h2></div>
+              <div className="public-faq-grid">
+                <article><h3>How do I place a grocery pickup order?</h3><p>Browse the catalogue, add items to your basket, then sign in and submit your order. The order is sent to Venkata Kusuma Haranth General Stores for preparation and in-store pickup.</p></article>
+                <article><h3>What is the minimum order?</h3><p>The minimum order is ₹100 in items with confirmed prices. Requests without confirmed prices do not count until the shopkeeper confirms their price.</p></article>
+                <article><h3>When do I pay for my order?</h3><p>Pay at Venkata Kusuma Haranth General Stores when you collect your order. Mana Kirana does not process online payments.</p></article>
+                <article><h3>How do I collect my order?</h3><p>Wait until your order shows Ready for pickup, then visit the shop and show the four-digit pickup PIN to the shopkeeper for verification.</p></article>
+                <article><h3>Can I request an item that is not listed?</h3><p>Yes. Use Request an unlisted item in the catalogue. The shopkeeper confirms its price before it is added to your order total.</p></article>
+                <article><h3>How do I contact or find the shop?</h3><p>Call +91 70329 46299 or use the Google Maps directions link on the Contact page.</p></article>
+              </div>
+            </section>
           </section>
         )}
       </main>
