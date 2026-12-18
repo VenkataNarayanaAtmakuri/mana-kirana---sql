@@ -1,0 +1,25 @@
+# Mana Kirana
+
+> Mana Kirana is the online grocery catalogue and pickup ordering service for Venkata Kusuma Haranth General Stores.
+
+## Pages
+
+- [Shop](https://manakirana.vercel.app/): Browse the current grocery catalogue and prices, add products to a basket, request an unlisted item, and place an in-store pickup order.
+- [Frequently asked questions](https://manakirana.vercel.app/#faq): Read how ordering, minimum order value, payment, pickup, and unlisted-item requests work.
+- [About Mana Kirana](https://manakirana.vercel.app/about/): Learn how the catalogue and pickup ordering service works.
+- [Contact the shop](https://manakirana.vercel.app/contact/): Call the store or open its Google Maps location.
+
+## Ordering details
+
+- Orders are collected at Venkata Kusuma Haranth General Stores; delivery is not offered through this site.
+- Customers pay at the shop when collecting their groceries. The site does not process online payments.
+- The minimum order is ₹100 in items with confirmed prices. Unlisted-item requests do not count until the shopkeeper confirms their prices.
+- The catalogue shows shopkeeper-managed products, selling units, and current listed prices. The shopkeeper confirms the price of requested items before adding them to the order total.
+- Customers can check order status and pickup details in My Orders. The shopkeeper verifies the four-digit pickup PIN when the order is collected.
+
+## Store contact
+
+- Store: Venkata Kusuma Haranth General Stores
+- Phone: +91 70329 46299
+- Google Maps: https://maps.app.goo.gl/AaYVR9dbwqkwm7H29
+- Store hours and contact details can be updated by the shopkeeper; check the live site or call before visiting.
